@@ -36,335 +36,329 @@ Why the delta is computed per nurse
 """
 
 import sys
-sys.setrecursionlimit(20000)
+sys.setrecursionlimit(100000)
+import csv
 import itertools
 import json, time, random, math
 
 BIT_M, BIT_A, BIT_E, BIT_B, BIT_R = 1, 2, 4, 8, 16
+BIT_IDX = {'M': BIT_M, 'A': BIT_A, 'E': BIT_E, 'B': BIT_B, 'R': BIT_R}
 SHIFT_COST = {'M': 1, 'A': 1, 'E': 1, 'R': 0, 'B': 2}
 ALLOWED_AFTER = {
-    '': ['M', 'A', 'E', 'B', 'R'],
-    'R': ['M', 'A', 'E', 'B', 'R'],
-    'M': ['A', 'E', 'R'],
-    'A': ['M', 'A', 'E', 'B', 'R'],
-    'E': ['A', 'E', 'R'],
-    'B': ['E', 'R'],
+    '': ('M', 'A', 'E', 'B', 'R'),
+    'R': ('M', 'A', 'E', 'B', 'R'),
+    'M': ('A', 'E', 'R'),
+    'A': ('M', 'A', 'E', 'B', 'R'),
+    'E': ('A', 'E', 'R'),
+    'B': ('E', 'R'),
 }
-ALLOWED_MASK = {
-    '': BIT_M | BIT_A | BIT_E | BIT_B | BIT_R,
-    'R': BIT_M | BIT_A | BIT_E | BIT_B | BIT_R,
-    'M': BIT_A | BIT_E | BIT_R,
-    'A': BIT_M | BIT_A | BIT_E | BIT_B | BIT_R,
-    'E': BIT_A | BIT_E | BIT_R,
-    'B': BIT_E | BIT_R
-}
+ALLOWED_MASK = {k: sum(BIT_IDX[s] for s in v) for k, v in ALLOWED_AFTER.items()}
 
 MAX_CONSECUTIVE = 5
-RANK = {'R': 0, 'M': 1, 'A': 2, 'E': 3, 'B': 4}
+POPCOUNT = [bin(i).count('1') for i in range(32)]
 
 def parse_input(input_csv):
-    with open(input_csv, 'r') as f:
-        f.readline()
-        vals = f.readline().strip().split(',')
-    
-    N = int(vals[0])
-    D = int(vals[1])
-    Ns = int(vals[2])
-    req_m = int(vals[4])
-    req_a = int(vals[5])
-    req_e = int(vals[6])
-    T = float(vals[7])
-    days = vals[8]
-    max_shifts = int(vals[9])
-    leaves = vals[10]
-    return N, D, Ns, req_m, req_a, req_e, T, days, max_shifts, leaves
+    with open(input_csv, 'r', newline='', encoding='utf-8') as f:
+        row = next(csv.DictReader(f))
+    return (
+        int(row['N']), int(row['D']), int(row['N_s']),
+        int(row['m']), int(row['a']), int(row['e']),
+        float(row['T']), row['days'], int(row['K']), row['leaves'],
+    )
 
-def get_initial_roster(N, D, Ns, req_m, req_a, req_e, T, days, max_shifts, start_time, deadline, is_on_leave, workable_from, future_s_days):
-    total_shifts_needed = D * (req_m + req_a + req_e)
+def _luby(i):
+    k = i + 1
+    while True:
+        j = k.bit_length()
+        if k == (1 << j) - 1:
+            return 1 << (j - 1)
+        k = k - (1 << (j - 1)) + 1
 
+def _infeasible_precheck(N, D, Ns, req_m, req_a, req_e, days, max_shifts, is_on_leave, workable_from, future_s_days):
+    if D == 0:
+        return False
+    demand = req_m + req_a + req_e
+    if demand > 0 and N == 0:
+        return True
+    is_surg = [days[d] == 'S' for d in range(D)]
     for d in range(D):
-        if days[d] == 'S':
+        if is_surg[d]:
+            if Ns == 0 or req_m == 0 or req_a == 0:
+                return True
             if not any(not is_on_leave[i][d] for i in range(Ns)):
-                return None
+                return True
+        free = sum(1 for i in range(N) if not is_on_leave[i][d])
+        free_surg = sum(1 for i in range(Ns) if not is_on_leave[i][d])
+        bonus = min(free_surg, min(req_m, req_a)) if is_surg[d] else 0
+        if free + bonus < demand:
+            return True
 
-    num_s_days = future_s_days[0]
-    if num_s_days > 0:
-        max_b_supply = Ns * min(max_shifts // 2, (D + 1) // 2)
-        if max_b_supply < num_s_days:
-            return None
+    need = D * demand
+    rest_cap = D - D // 6
+    n_surg = future_s_days[0]
+    base_cap = extra_b = 0
+    for i in range(N):
+        day_i = min(workable_from[i][0], rest_cap)
+        c_i = min(max_shifts, day_i)
+        base_cap += c_i
+        if n_surg and i < Ns:
+            b_i = min(max_shifts // 2, day_i, (D + 1) // 2)
+            extra_b += max(0, min(max_shifts, day_i + b_i) - c_i)
+    if base_cap + (min(extra_b, n_surg * min(req_m, req_a)) if n_surg else 0) < need:
+        return True
 
-    max_workable_days = D - D // 6
-    rest_capped_supply = N * min(max_shifts, max_workable_days)
-    if rest_capped_supply < total_shifts_needed:
+    if n_surg:
+        b_cap = sum(min(max_shifts // 2, workable_from[i][0], (D + 1) // 2) for i in range(Ns))
+        if b_cap < n_surg:
+            return True
+    return False
+
+def get_initial_roster(N, D, Ns, req_m, req_a, req_e, T, days, max_shifts, leaves, start_time, deadline, is_on_leave, workable_from, future_s_days):
+    if D == 0:
+        return [[] for _ in range(N)]
+    if _infeasible_precheck(N, D, Ns, req_m, req_a, req_e, days, max_shifts, is_on_leave, workable_from, future_s_days):
         return None
 
-    phase1_deadline = start_time + min(T * 0.05, 1)
+    daily_demand = req_m + req_a + req_e
 
-    cb_roster = [[''] * D for _ in range(N)]
-    cb_shifts_worked = [0] * N
-    cb_consecutive_work = [0] * N
+    class RestartSignal(Exception):
+        pass
 
-    def can_assign_cb(n, d, shift):
-        if shift == 'B' and n >= Ns:
-            return False
-        if cb_shifts_worked[n] + SHIFT_COST[shift] > max_shifts:
-            return False
-        if cb_consecutive_work[n] >= MAX_CONSECUTIVE:
-            return False
-        prev = cb_roster[n][d - 1] if d > 0 else ''
-        return shift in ALLOWED_AFTER[prev]
+    rng = random.Random(0xC0FFEE)
+    is_surg_day = [days[d] == 'S' for d in range(D)]
+    nogood = set()
+    cp_grid = [['R'] * D for _ in range(N)]
+    cp_worked = [0] * N
+    cp_m = [0] * N
+    cp_a = [0] * N
+    cp_e = [0] * N
+    cp_cnt_map = {'M': cp_m, 'A': cp_a, 'E': cp_e}
+    cp_streak = [0] * N
+    cp_prev = [''] * N
+    state = {'ticks': 0, 'cap': 0, 'ex': True, 'alt': 4, 'samp': 4, 'jitter': [0.0] * N, 'bal': True}
 
-    def apply_rest_cb(d, current_used):
-        old_streaks = []
+    def cp_base_mask(n, d):
+        if is_on_leave[n][d] or cp_streak[n] >= MAX_CONSECUTIVE:
+            return BIT_R
+        left = max_shifts - cp_worked[n]
+        if left <= 0:
+            return BIT_R
+        mask = ALLOWED_MASK[cp_prev[n]]
+        if left < 2 or n >= Ns or not is_surg_day[d]:
+            mask &= ~BIT_B
+        return mask | BIT_R
+
+    def cp_propagate(masks, need_m, need_a, need_e, need_b):
+        cap_m = cap_a = cap_e = cap_b = cap_mab = duty = 0
         for n in range(N):
-            if not current_used[n]:
-                cb_roster[n][d] = 'R'
-                old_streaks.append((n, cb_consecutive_work[n]))
-                cb_consecutive_work[n] = 0
-        return old_streaks
+            mk = masks[n]
+            if mk & BIT_M: cap_m += 1
+            if mk & BIT_A: cap_a += 1
+            if mk & BIT_E: cap_e += 1
+            if mk & BIT_B: cap_b += 1
+            if mk & (BIT_M | BIT_A | BIT_B): cap_mab += 1
+            if mk & ~BIT_R: duty += 1
+        if (cap_m + cap_b < need_m or cap_a + cap_b < need_a or cap_e < need_e
+                or need_b > cap_b or cap_mab < need_m + need_a - need_b):
+            return False
+        return duty >= need_m + need_a + need_e - min(need_b, min(need_m, need_a))
 
-    def revert_rest_cb(d, old_streaks):
-        for n, old_cw in old_streaks:
-            cb_roster[n][d] = ''
-            cb_consecutive_work[n] = old_cw
-
-    def backtrack_cb(d):
-        if d == D: return True
-        if time.time() > phase1_deadline: return False
-
-        shift_sets = []
-        if days[d] == 'G':
-            shift_sets.append([('M', req_m), ('A', req_a), ('E', req_e)])
-        else:
-            for b in range(1, min(req_m, req_a) + 1):
-                shift_sets.append([('B', b), ('M', req_m - b), ('A', req_a - b), ('E', req_e)])
-
-        for sset in shift_sets:
-            def assign_groups_cb(idx, current_used):
-                if time.time() > phase1_deadline: return False
-
-                if idx == len(sset):
-                    rem_b_cap = sum((max_shifts - cb_shifts_worked[i]) // 2 for i in range(Ns))
-                    if rem_b_cap < future_s_days[d + 1]:
-                        return False
-                    old_streaks = apply_rest_cb(d, current_used)
-                    if backtrack_cb(d + 1): return True
-                    revert_rest_cb(d, old_streaks)
-                    return False
-
-                shift, count = sset[idx]
-                if count == 0:
-                    return assign_groups_cb(idx + 1, current_used)
-
-                capable = [
-                    n for n in range(N)
-                    if not current_used[n] and not is_on_leave[n][d] and can_assign_cb(n, d, shift)
-                ]
-
-                rem_s = future_s_days[d + 1]
-                rem_b_cap = sum((max_shifts - cb_shifts_worked[i]) // 2 for i in range(Ns)) if rem_s > 0 else 0
-                scarcity = rem_s / max(1, rem_b_cap) if rem_s > 0 else 0.0
-
-                def nurse_score_cb(n, s):
-                    score = (cb_shifts_worked[n] / max(1, max_shifts)) * 100.0 + cb_consecutive_work[n] * 3.0
-                    if n < Ns and s in ('M', 'A', 'E') and rem_s > 0:
-                        if rem_b_cap <= rem_s + 2:
-                            b_left = max_shifts - cb_shifts_worked[n]
-                            if b_left % 2 == 0:
-                                score += 50.0
-                        if scarcity > 0.8:
-                            score += 30.0 * scarcity
-                    if d + 1 < D and is_on_leave[n][d + 1]:
-                        score -= 5.0
-                    if d + 1 < D and days[d + 1] == 'S' and n < Ns:
-                        if s in ('M', 'E', 'B'):
-                            score += 30.0
-                    return score
-
-                capable.sort(key=lambda x: nurse_score_cb(x, shift))
-                pool = capable[:count + 8]
-
-                comb_counter = 0
-                for subset in itertools.combinations(pool, count):
-                    comb_counter += 1
-                    if comb_counter > 15: break
-
-                    for n in subset:
-                        cb_roster[n][d] = shift
-                        cb_shifts_worked[n] += (2 if shift == 'B' else 1)
-                        cb_consecutive_work[n] += 1
-                        current_used[n] = True
-
-                    if assign_groups_cb(idx + 1, current_used):
-                        return True
-
-                    for n in subset:
-                        cb_roster[n][d] = ''
-                        cb_shifts_worked[n] -= (2 if shift == 'B' else 1)
-                        cb_consecutive_work[n] -= 1
-                        current_used[n] = False
-
+    def cp_lookahead_ok(d):
+        nxt = d + 1
+        if nxt >= D:
+            return True
+        rem_days = D - nxt
+        remaining = rem_days * daily_demand
+        rest_cap = rem_days - rem_days // 6
+        n_surg_days = future_s_days[nxt]
+        cap = extra = 0
+        for i in range(N):
+            spare = max_shifts - cp_worked[i]
+            day_i = min(workable_from[i][nxt], rest_cap)
+            base_i = min(spare, day_i)
+            cap += base_i
+            if n_surg_days and i < Ns:
+                b_i = min(spare // 2, day_i, (rem_days + 1) // 2)
+                extra += max(0, min(spare, day_i + b_i) - base_i)
+        if n_surg_days:
+            cap += min(extra, n_surg_days * min(req_m, req_a))
+        if cap < remaining:
+            return False
+        if n_surg_days:
+            bcap = sum(min((max_shifts - cp_worked[i]) // 2, workable_from[i][nxt], (rem_days + 1) // 2)
+                       for i in range(Ns))
+            if bcap < n_surg_days:
                 return False
+        return True
 
-            if assign_groups_cb(0, [False] * N):
+    def cp_state_key(d):
+        surg, gen = [], []
+        for n in range(N):
+            sig = (max_shifts - cp_worked[n], cp_streak[n], cp_prev[n], leaves[n * D + d:(n + 1) * D])
+            (surg if n < Ns else gen).append(sig)
+        surg.sort()
+        gen.sort()
+        return (d, tuple(surg), tuple(gen))
+
+    def cp_assign(d, order, rem_m, rem_a, rem_e, rem_b, masks):
+        if time.time() > deadline:
+            raise TimeoutError
+        state['ticks'] += 1
+        if state['ticks'] > state['cap']:
+            raise RestartSignal
+
+        quotas = (('B', rem_b, BIT_B), ('M', rem_m, BIT_M), ('A', rem_a, BIT_A), ('E', rem_e, BIT_E))
+        target = None
+        best_slack = None
+        for code, need, bit in quotas:
+            if need <= 0:
+                continue
+            if code == 'E' and (rem_b > 0 or rem_m > 0 or rem_a > 0):
+                continue
+            pool = [n for n in order if masks[n] & bit and cp_grid[n][d] == 'R'
+                    and cp_worked[n] + SHIFT_COST[code] <= max_shifts]
+            if len(pool) < need:
+                return False
+            slack = len(pool) - need
+            if best_slack is None or slack < best_slack:
+                best_slack, target = slack, (code, need, pool)
+
+        if target is None:
+            if not cp_lookahead_ok(d):
+                return False
+            saved_streak = cp_streak[:]
+            saved_prev = cp_prev[:]
+            for n in range(N):
+                code = cp_grid[n][d]
+                cp_streak[n] = 0 if code == 'R' else cp_streak[n] + 1
+                cp_prev[n] = code
+            if cp_solve_day(d + 1, order):
                 return True
+            cp_streak[:] = saved_streak
+            cp_prev[:] = saved_prev
+            return False
 
+        code, need, pool = target
+        cost = SHIFT_COST[code]
+        jitter = state['jitter']
+        cnt_arr = cp_cnt_map.get(code)
+        sc_fn = (lambda n: cnt_arr[n]) if cnt_arr is not None else (lambda n: cp_m[n] + cp_a[n])
+        if state['bal']:
+            pool.sort(key=lambda n: (sc_fn(n), cp_worked[n], cp_streak[n], jitter[n]))
+        else:
+            pool.sort(key=lambda n: (cp_worked[n], POPCOUNT[masks[n]], sc_fn(n), cp_streak[n], jitter[n]))
+        window = min(len(pool), need + state['alt'])
+        if math.comb(len(pool), need) <= 120:
+            candidates = list(itertools.combinations(pool, need))
+        else:
+            state['ex'] = False
+            greedy = tuple(pool[:need])
+            candidates = [greedy]
+            seen = {greedy}
+            tries = 0
+            while len(candidates) < state['samp'] and tries < state['samp'] * 4:
+                tries += 1
+                pick = tuple(sorted(rng.sample(pool[:window], need)))
+                if pick not in seen:
+                    seen.add(pick)
+                    candidates.append(pick)
+
+        dm = 1 if code in ('M', 'B') else 0
+        da = 1 if code in ('A', 'B') else 0
+        de = 1 if code == 'E' else 0
+        for chosen in candidates:
+            for n in chosen:
+                cp_grid[n][d] = code
+                cp_worked[n] += cost
+                cp_m[n] += dm
+                cp_a[n] += da
+                cp_e[n] += de
+            if cp_assign(d, order,
+                         rem_m - (need if code == 'M' else 0),
+                         rem_a - (need if code == 'A' else 0),
+                         rem_e - (need if code == 'E' else 0),
+                         rem_b - (need if code == 'B' else 0), masks):
+                return True
+            for n in chosen:
+                cp_grid[n][d] = 'R'
+                cp_worked[n] -= cost
+                cp_m[n] -= dm
+                cp_a[n] -= da
+                cp_e[n] -= de
         return False
 
-    cb_success = backtrack_cb(0)
-    if cb_success:
-        return cb_roster
+    def cp_solve_day(d, order):
+        if time.time() > deadline:
+            raise TimeoutError
+        state['ticks'] += 1
+        if state['ticks'] > state['cap']:
+            raise RestartSignal
+        if d == D:
+            return True
+        key = cp_state_key(d)
+        if key in nogood:
+            return False
 
-    roster = [[''] * D for _ in range(N)]
-    shifts_worked = [0] * N
-    consecutive_work = [0] * N
-    base = [0] * N
-    tick = [0]
-
-    def compute_base(d):
-        surgical_day = (days[d] == 'S')
-        for n in range(N):
-            if is_on_leave[n][d] or consecutive_work[n] >= MAX_CONSECUTIVE:
-                base[n] = BIT_R
-                continue
-            budget_left = max_shifts - shifts_worked[n]
-            if budget_left <= 0:
-                base[n] = BIT_R
-                continue
-            mask = ALLOWED_MASK[roster[n][d - 1] if d > 0 else '']
-            if budget_left < 2 or not (n < Ns and surgical_day):
-                mask &= ~BIT_B
-            base[n] = mask | BIT_R
-
-    def backtrack(d, idx, rem_m, rem_a, rem_e, b_count, order_n):
-        tick[0] += 1
-        if not (tick[0] & 1023):
-            if time.time() > deadline:
-                raise TimeoutError
-
-        if idx == N:
-            if rem_m != 0 or rem_a != 0 or rem_e != 0: return False
-            if days[d] == 'S' and b_count == 0: return False
-
-            nd = d + 1
-            if nd == D: return True
-
-            rem_s = future_s_days[nd]
-            if rem_s > 0 and sum(max_shifts - shifts_worked[i] for i in range(Ns)) < rem_s * 2:
+        masks = [cp_base_mask(n, d) for n in range(N)]
+        duty = sum(1 for n in range(N) if masks[n] & ~BIT_R)
+        if is_surg_day[d]:
+            lo = max(1, daily_demand - duty)
+            hi = min(req_m, req_a, sum(1 for n in range(N) if masks[n] & BIT_B))
+        else:
+            lo = hi = 0
+            if duty < daily_demand:
                 return False
-
-            saved = base[:]
-            compute_base(nd)
-            depth = nd * N
-            epsilon = 0.8 * (1.0 - (depth / (D * N)))
-            if random.random() < epsilon:
-                next_order = list(range(N))
-                random.shuffle(next_order)
-            else:
-                next_order = sorted(range(N), key=lambda x: (shifts_worked[x], consecutive_work[x]))
-            if backtrack(nd, 0, req_m, req_a, req_e, 0, next_order): return True
-            base[:] = saved
+        if hi < lo:
             return False
 
-        n = order_n[idx]
-        nurses_left = N - idx
-        surgical_left = sum(1 for k in range(idx, N) if order_n[k] < Ns)
+        nbs = list(range(lo, hi + 1))
+        if is_surg_day[d] and daily_demand * 6 > N * 5:
+            min_h5 = max(lo, daily_demand - (N * 5) // 6)
+            target_nb = min(hi, max(min_h5, (min_h5 + hi + 1) // 2))
+            nbs.sort(key=lambda b: (0 if b >= min_h5 else 1, abs(b - target_nb), -b))
 
-        if (rem_m + rem_a + rem_e) > (surgical_left * 2) + (nurses_left - surgical_left):
-            return False
-        if rem_m > nurses_left or rem_a > nurses_left or rem_e > nurses_left:
-            return False
-        if days[d] == 'S' and b_count == 0 and surgical_left == 0:
-            return False
-
-        avail = 0
-        if rem_m > 0: avail |= BIT_M
-        if rem_a > 0: avail |= BIT_A
-        if rem_e > 0: avail |= BIT_E
-        if rem_m > 0 and rem_a > 0: avail |= BIT_B
-        avail |= BIT_R
-
-        mask = base[n] & avail
-
-        twin = -1
-        if idx > 0:
-            p = order_n[idx - 1]
-            if (p < Ns) == (n < Ns) and is_on_leave[p][d] == is_on_leave[n][d]:
-                if shifts_worked[p] == shifts_worked[n] and consecutive_work[p] == consecutive_work[n]:
-                    if (roster[p][d - 1] if d > 0 else '') == (roster[n][d - 1] if d > 0 else ''):
-                        if workable_from[p][d] == workable_from[n][d]:
-                            twin = p
-
-        rem_s = future_s_days[d + 1]
-        scarcity = rem_s / max(1, Ns)
-
-        def shift_priority(s):
-            weight = 0
-            if s == 'B': weight = rem_m + rem_a + 20
-            elif s == 'M': weight = rem_m
-            elif s == 'A': weight = rem_a
-            elif s == 'E': weight = rem_e
-
-            if rem_s > 0 and n < Ns:
-                if scarcity > 1.2:
-                    if s in ('M', 'A', 'E'): weight -= int(15 * scarcity)
-                    if d + 1 < D and days[d + 1] == 'S' and s in ('M', 'E', 'B'): weight -= int(25 * scarcity)
-
-            if d + 1 < D and is_on_leave[n][d + 1] and s != 'R': weight += 10
-            return weight
-
-        order = []
-        if mask & BIT_B: order.append(('B', shift_priority('B')))
-        if mask & BIT_M: order.append(('M', shift_priority('M')))
-        if mask & BIT_A: order.append(('A', shift_priority('A')))
-        if mask & BIT_E: order.append(('E', shift_priority('E')))
-        order.sort(key=lambda x: x[1], reverse=True)
-
-        domain = [x[0] for x in order]
-        domain.append('R')
-        budget_n = max_shifts - shifts_worked[n]
-        workable_n = workable_from[n][d]
-        if not (budget_n >= workable_n and workable_n > 0) and len(domain) > 1:
-            if (rem_m + rem_a + rem_e) < nurses_left:
-                domain.insert(0, domain.pop())
-
-        for shift in domain:
-            if twin >= 0 and RANK[shift] > RANK[roster[twin][d]]: continue
-            shift_cost = SHIFT_COST[shift]
-
-            prev_streak = consecutive_work[n]
-            roster[n][d] = shift
-            shifts_worked[n] += shift_cost
-            consecutive_work[n] = 0 if shift == 'R' else prev_streak + 1
-
-            nm = rem_m - (1 if shift in ('M', 'B') else 0)
-            na = rem_a - (1 if shift in ('A', 'B') else 0)
-            ne = rem_e - (1 if shift == 'E' else 0)
-            nb = b_count + (1 if shift == 'B' else 0)
-
-            if backtrack(d, idx + 1, nm, na, ne, nb, order_n): return True
-
-            roster[n][d] = ''
-            shifts_worked[n] -= shift_cost
-            consecutive_work[n] = prev_streak
-
+        saved_ex = state['ex']
+        state['ex'] = True
+        for nb in nbs:
+            if not cp_propagate(masks, req_m, req_a, req_e, nb):
+                continue
+            if cp_assign(d, order, req_m - nb, req_a - nb, req_e, nb, masks):
+                state['ex'] = saved_ex
+                return True
+        if state['ex']:
+            nogood.add(key)
+        state['ex'] = saved_ex and state['ex']
         return False
 
-    success = False
-    compute_base(0)
-    
-    epsilon = 0.8
-    init_order = list(range(N))
-    if random.random() < epsilon:
-        random.shuffle(init_order)
-        
+    unit = 4000 + 40 * N * D
+    restart_idx = 0
     try:
-        success = backtrack(0, 0, req_m, req_a, req_e, 0, init_order)
-    except (TimeoutError, RecursionError):
-        success = False
-
-    if success:
-        return roster
+        while time.time() < deadline:
+            state['ticks'] = 0
+            state['bal'] = (restart_idx == 0 and N * D <= 5000)
+            state['cap'] = (500 + 8 * D) if state['bal'] else _luby(restart_idx if N * D > 5000 else max(0, restart_idx - 1)) * unit
+            for n in range(N):
+                cp_grid[n] = ['R'] * D
+                cp_worked[n] = 0
+                cp_m[n] = 0
+                cp_a[n] = 0
+                cp_e[n] = 0
+                cp_streak[n] = 0
+                cp_prev[n] = ''
+            order = list(range(N))
+            rng.shuffle(order)
+            state['jitter'] = [rng.random() for _ in range(N)]
+            state['alt'] = 2 + rng.randrange(6)
+            state['samp'] = 3 + rng.randrange(4)
+            state['ex'] = True
+            try:
+                if cp_solve_day(0, order):
+                    return cp_grid
+            except RestartSignal:
+                pass
+            restart_idx += 1
+    except TimeoutError:
+        pass
     return None
 
 
@@ -379,8 +373,8 @@ def solve(input_file, output_file):
     workable_from = [[sum(0 if is_on_leave[i][dd] else 1 for dd in range(d, D)) for d in range(D + 1)] for i in range(N)]
     
 
-    init_deadline = start_time + min(1.5, T * 0.20)
-    roster = get_initial_roster(N, D, Ns, req_m, req_a, req_e, T, days, max_shifts, start_time, init_deadline, is_on_leave, workable_from, future_s_days)
+    init_deadline = start_time + (T * 0.80 if N * D > 5000 else min(T * 0.60, max(2.2, T * 0.50)))
+    roster = get_initial_roster(N, D, Ns, req_m, req_a, req_e, T, days, max_shifts, leaves, start_time, init_deadline, is_on_leave, workable_from, future_s_days)
     
     if not roster:
         with open(output_file, 'w') as f: json.dump({}, f)
@@ -411,20 +405,28 @@ def solve(input_file, output_file):
         if shift == 'E': return 3 * e_cnt[n] - sn
         return 3 * (m_cnt[n] + a_cnt[n]) - 2 * sn
 
+    skewed_sa = []
+
+    def refresh_skewed():
+        nonlocal skewed_sa
+        skewed_sa = [i for i in range(N) if nurse_var(i) > 0]
+
     def pick_skewed_nurse():
-        best_var = -1
-        best_n = -1
-        for _ in range(4):
-            c = random.randint(0, N - 1)
-            if m_cnt[c] + a_cnt[c] + e_cnt[c] == 0:
-                continue
-            vc = nurse_var(c)
-            if vc > best_var:
-                best_var = vc
-                best_n = c
-        return best_n, best_var
+        if skewed_sa:
+            best_var = 0
+            best_n = -1
+            for _ in range(min(4, len(skewed_sa))):
+                c = random.choice(skewed_sa)
+                vc = nurse_var(c)
+                if vc > best_var:
+                    best_var = vc
+                    best_n = c
+            if best_n >= 0:
+                return best_n, best_var
+        return -1, -1
 
     recount_counts(roster)
+    refresh_skewed()
 
     def calc_total_cost():
         return sum(nurse_var(i) for i in range(N)) / 3.0
@@ -509,6 +511,8 @@ def solve(input_file, output_file):
     roster_sa = [list(r) for r in best_roster]
 
     def accept_move(td, sa_mode):
+        if sa_mode == 'zero':
+            return td <= 0.001
         return (td < 0 or random.random() < math.exp(-td / max(0.001, temp))) if sa_mode else (td < -0.001)
 
     def commit_move(td, updates, sa_mode):
@@ -594,6 +598,38 @@ def solve(input_file, output_file):
                 commit_move(td, ((n1, nm1, na1, ne1), (n2, nm2, na2, ne2)), sa_mode)
                 return True
         return False
+
+    def try_cross_day_trade(d1, d2, n1_cand=-1, n2_cand=-1, sa_mode=True):
+        if n1_cand >= 0 and n2_cand >= 0:
+            if not (roster_sa[n1_cand][d1] != 'R' and roster_sa[n1_cand][d2] == 'R' and not is_on_leave[n1_cand][d2]
+                    and roster_sa[n2_cand][d1] == 'R' and not is_on_leave[n2_cand][d1] and roster_sa[n2_cand][d2] != 'R'):
+                return False
+            n1, n2 = n1_cand, n2_cand
+        else:
+            w1 = [n for n in range(N) if roster_sa[n][d1] != 'R' and roster_sa[n][d2] == 'R' and not is_on_leave[n][d2]]
+            w2 = [n for n in range(N) if roster_sa[n][d1] == 'R' and not is_on_leave[n][d1] and roster_sa[n][d2] != 'R']
+            if not (w1 and w2):
+                return False
+            n1 = n1_cand if n1_cand in w1 else random.choice(w1)
+            n2 = n2_cand if n2_cand in w2 else random.choice(w2)
+        s1 = roster_sa[n1][d1]
+        s2 = roster_sa[n2][d2]
+        if days[d1] == 'S' and s1 == 'B' and s2 != 'B':
+            if sum(1 for n in range(Ns) if roster_sa[n][d1] == 'B') < 2:
+                return False
+        if days[d2] == 'S' and s2 == 'B' and s1 != 'B':
+            if sum(1 for n in range(Ns) if roster_sa[n][d2] == 'B') < 2:
+                return False
+        if can_set_two_days(n1, d1, 'R', d2, s2, roster_sa) and can_set_two_days(n2, d1, s1, d2, 'R', roster_sa):
+            dc1, nm1, na1, ne1 = delta_cost(n1, s1, s2)
+            dc2, nm2, na2, ne2 = delta_cost(n2, s2, s1)
+            total_delta = dc1 + dc2
+            if accept_move(total_delta, sa_mode):
+                roster_sa[n1][d1] = 'R'; roster_sa[n1][d2] = s2
+                roster_sa[n2][d1] = s1; roster_sa[n2][d2] = 'R'
+                commit_move(total_delta, ((n1, nm1, na1, ne1), (n2, nm2, na2, ne2)), sa_mode)
+                return True
+        return False
     
     surgical_days = [dd for dd in range(D) if days[dd] == 'S']
     has_surgical = len(surgical_days) > 0 and Ns >= 1 and N >= 2
@@ -610,22 +646,24 @@ def solve(input_file, output_file):
     swap_wheel.extend(['standard'] * 6)
     wheel_len = len(swap_wheel)
 
-    epoch_len = max(20000, min(100000, N * D * 45))
+    epoch_len = max(15000, min(65000, N * D * 30))
     if total_sa_time < 3.0:
-        epoch_len = min(epoch_len, max(12000, int(total_sa_time * 35000)))
+        epoch_len = min(epoch_len, max(12000, int(total_sa_time * 16000)))
     epoch_iters = 0
     epoch_T = T_init
     epoch_start_best = best_cost
     no_improve_epochs = 0
     total_reheats = 0
-    max_reheats = 10
-    sa_stagnation_limit = min(total_sa_time * 0.45, 5.0)
+    max_reheats = 12
+    sa_stagnation_limit = min(total_sa_time * 0.65, 8.0)
     sa_hard_deadline = deadline - min(0.8, total_sa_time * 0.08)
 
     while best_cost > target_lb + 0.001:
         iters += 1
         epoch_iters += 1
 
+        if not (iters & 127):
+            refresh_skewed()
         if not (iters & 511):
             curr_t = time.time()
             if curr_t >= sa_hard_deadline:
@@ -692,12 +730,7 @@ def solve(input_file, output_file):
                                 commit_move(total_delta, ((n1, nm1, na1, ne1), (n2, nm2, na2, ne2)), True)
 
         elif current_swap == 'cross_day_trade':
-            n1_cand = -1
-            for _ in range(4):
-                c = random.randint(0, N - 1)
-                if m_cnt[c] + a_cnt[c] + e_cnt[c] > 0 and nurse_var(c) > 0:
-                    n1_cand = c
-                    break
+            n1_cand = random.choice(skewed_sa) if skewed_sa else -1
             if n1_cand >= 0 and random.random() < 0.70:
                 work_days = [dd for dd in range(D) if roster_sa[n1_cand][dd] != 'R']
                 rest_days = [dd for dd in range(D) if roster_sa[n1_cand][dd] == 'R' and not is_on_leave[n1_cand][dd]]
@@ -709,26 +742,7 @@ def solve(input_file, output_file):
             else:
                 d1, d2 = random.sample(range(D), 2)
 
-            w1 = [n for n in range(N) if roster_sa[n][d1] != 'R' and roster_sa[n][d2] == 'R' and not is_on_leave[n][d2]]
-            w2 = [n for n in range(N) if roster_sa[n][d1] == 'R' and not is_on_leave[n][d1] and roster_sa[n][d2] != 'R']
-            if w1 and w2:
-                n1 = n1_cand if n1_cand in w1 else random.choice(w1)
-                n2 = random.choice(w2)
-                s1 = roster_sa[n1][d1]
-                s2 = roster_sa[n2][d2]
-                h7_ok = True
-                if days[d1] == 'S' and s1 == 'B' and s2 != 'B':
-                    if sum(1 for n in range(Ns) if roster_sa[n][d1] == 'B') < 2: h7_ok = False
-                if days[d2] == 'S' and s2 == 'B' and s1 != 'B':
-                    if sum(1 for n in range(Ns) if roster_sa[n][d2] == 'B') < 2: h7_ok = False
-                if h7_ok and can_set_two_days(n1, d1, 'R', d2, s2, roster_sa) and can_set_two_days(n2, d1, s1, d2, 'R', roster_sa):
-                    dc1, nm1, na1, ne1 = delta_cost(n1, s1, s2)
-                    dc2, nm2, na2, ne2 = delta_cost(n2, s2, s1)
-                    total_delta = dc1 + dc2
-                    if accept_move(total_delta, True):
-                        roster_sa[n1][d1] = 'R'; roster_sa[n1][d2] = s2
-                        roster_sa[n2][d1] = s1; roster_sa[n2][d2] = 'R'
-                        commit_move(total_delta, ((n1, nm1, na1, ne1), (n2, nm2, na2, ne2)), True)
+            try_cross_day_trade(d1, d2, n1_cand)
 
         elif current_swap == 'cycle3':
             d = random.randint(0, D - 1)
@@ -797,11 +811,11 @@ def solve(input_file, output_file):
 
         elif current_swap == 'standard':
             d = random.randint(0, D - 1)
-            if random.random() < 0.75 and N >= 4:
-                c1, c2, c3, c4 = random.sample(range(N), 4)
-                n1 = c1 if nurse_var(c1) > nurse_var(c2) else c2
-                n2 = c3 if nurse_var(c3) > nurse_var(c4) else c4
-                if n1 == n2: n1, n2 = random.sample(range(N), 2)
+            if random.random() < 0.75 and skewed_sa and N >= 2:
+                n1 = random.choice(skewed_sa)
+                n2 = random.choice(skewed_sa) if (len(skewed_sa) >= 2 and random.random() < 0.5) else random.randint(0, N - 1)
+                if n1 == n2:
+                    n2 = (n1 + 1 + random.randrange(N - 1)) % N
             elif N >= 2:
                 n1, n2 = random.sample(range(N), 2)
             else:
@@ -820,11 +834,63 @@ def solve(input_file, output_file):
             total_reheats += 1
             epoch_iters = 0
             epoch_start_best = best_cost
-            epoch_T = max(0.8, T_init * (0.7 ** total_reheats))
             roster_sa = [list(r) for r in best_roster]
             current_cost = best_cost
             recount_counts(roster_sa)
+            refresh_skewed()
+            if no_improve_epochs >= 1:
+                epoch_T = 5.0
+                temp = 50.0
+                for _p in range(max(400, N * D // 2)):
+                    p_swap = swap_wheel[_p % wheel_len]
+                    if p_swap == 'standard' and N >= 2:
+                        n1_p, n2_p = random.sample(range(N), 2)
+                        try_swap2(roster_sa, random.randint(0, D - 1), n1_p, n2_p, True)
+                    elif p_swap == 'cross_day_trade' and D >= 2:
+                        d1_p, d2_p = random.sample(range(D), 2)
+                        try_cross_day_trade(d1_p, d2_p)
+            else:
+                epoch_T = max(0.8, T_init * (0.7 ** total_reheats))
                 
+    if best_cost > target_lb + 0.001 and N >= 2 and D >= 1 and time.time() < deadline:
+        walk_cap = min(1.8, max(0.6, (deadline - time.time()) * 0.45)) if best_cost - target_lb <= 24 else min(1.4, max(0.55, (deadline - time.time()) * 0.35))
+        walk_deadline = min(start_time + T * 0.96, time.time() + walk_cap)
+        roster_sa = [list(r) for r in best_roster]
+        recount_counts(roster_sa)
+        current_cost = best_cost
+        avg_w = total_demand / max(1, N)
+        skewed_list = [i for i in range(N) if nurse_var(i) > 0]
+        off_avg = [i for i in range(N) if abs((m_cnt[i] + a_cnt[i] + e_cnt[i]) - avg_w) > 0.5]
+        def _walk_pair():
+            a = max(random.choice(skewed_list), random.choice(skewed_list), key=nurse_var) if random.random() < 0.5 else random.choice(skewed_list)
+            b = random.choice(off_avg) if (off_avg and random.random() < 0.6) else random.randint(0, N - 1)
+            return a, b
+
+        w_iters = 0
+        while best_cost > target_lb + 0.001 and skewed_list:
+            w_iters += 1
+            if not (w_iters & 255) and time.time() >= walk_deadline:
+                break
+            n1, n2 = _walk_pair()
+            d1 = random.randint(0, D - 1)
+            if roster_sa[n1][d1] == 'R':
+                d1 = random.randint(0, D - 1)
+            moved = n1 != n2 and try_swap2(roster_sa, d1, n1, n2, 'zero')
+            if D >= 2 and best_cost > target_lb + 0.001:
+                n1, n2 = _walk_pair()
+                if n1 != n2:
+                    d1 = random.randint(0, D - 1)
+                    if roster_sa[n1][d1] == 'R':
+                        d1 = random.randint(0, D - 1)
+                    d2 = random.randint(0, D - 1)
+                    if d2 == d1 or roster_sa[n2][d2] == 'R':
+                        d2 = random.randint(0, D - 1)
+                    if d1 != d2 and (try_cross_day_trade(d1, d2, n1, n2, 'zero') or try_cross_day_trade(d2, d1, n1, n2, 'zero')):
+                        moved = True
+            if moved or not (w_iters & 255):
+                skewed_list = [i for i in range(N) if nurse_var(i) > 0]
+                off_avg = [i for i in range(N) if abs((m_cnt[i] + a_cnt[i] + e_cnt[i]) - avg_w) > 0.5]
+
     roster_final = best_roster
     recount_counts(roster_final)
 

@@ -17,23 +17,141 @@ Completeness
     Within one restart the day-level search is exhaustive over the quota
     splits it enumerates, but the restart cap means a failure to find a roster
     is not a proof of infeasibility.  Infeasibility is therefore only ever
-    reported from the sound analytic pre-checks in _common.
+    reported from the sound analytic pre-checks.
 """
 
+import csv
 import itertools
 import json
 import math
-import os
 import random
 import sys
 import time
 
 sys.setrecursionlimit(100000)
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import (BIT_A, BIT_B, BIT_E, BIT_M, BIT_R, ALLOWED_MASK, COST,
-                     MAX_CONSECUTIVE, empty_output, infeasible_reason,
-                     parse_input, write_roster)
+BIT_M, BIT_A, BIT_E, BIT_B, BIT_R = 1, 2, 4, 8, 16
+BIT = {"M": BIT_M, "A": BIT_A, "E": BIT_E, "B": BIT_B, "R": BIT_R}
+COST = {"M": 1, "A": 1, "E": 1, "R": 0, "B": 2}
+ALLOWED_AFTER = {
+    "":  ("M", "A", "E", "R", "B"),
+    "R": ("M", "A", "E", "R", "B"),
+    "M": ("A", "E", "R"),
+    "A": ("M", "A", "E", "R", "B"),
+    "E": ("A", "E", "R"),
+    "B": ("E", "R"),
+}
+ALLOWED_MASK = {k: sum(BIT[s] for s in v) for k, v in ALLOWED_AFTER.items()}
+MAX_CONSECUTIVE = 5   # H5: at most 5 worked days in a row
+
+
+class Instance:
+    """A parsed problem instance plus precomputed leave and horizon tables."""
+
+    __slots__ = ("N", "D", "Ns", "Ng", "m", "a", "e", "T", "days", "K", "leaves",
+                 "on_leave", "is_surg_day", "surg_from", "workable_from")
+
+    def __init__(self, N, D, Ns, Ng, m, a, e, T, days, K, leaves):
+        self.N, self.D, self.Ns, self.Ng = N, D, Ns, Ng
+        self.m, self.a, self.e = m, a, e
+        self.T, self.days, self.K, self.leaves = T, days, K, leaves
+
+        self.on_leave = [[leaves[i * D + d] == "L" for d in range(D)] for i in range(N)]
+        self.is_surg_day = [days[d] == "S" for d in range(D)]
+
+        self.surg_from = [0] * (D + 1)
+        for d in range(D - 1, -1, -1):
+            self.surg_from[d] = self.surg_from[d + 1] + (1 if self.is_surg_day[d] else 0)
+
+        self.workable_from = [[0] * (D + 1) for _ in range(N)]
+        for i in range(N):
+            wf, ol = self.workable_from[i], self.on_leave[i]
+            for d in range(D - 1, -1, -1):
+                wf[d] = wf[d + 1] + (0 if ol[d] else 1)
+
+    @property
+    def daily_demand(self):
+        return self.m + self.a + self.e
+
+
+def parse_input(path):
+    with open(path, "r", newline="", encoding="utf-8") as fh:
+        row = next(csv.DictReader(fh))
+    return Instance(
+        N=int(row["N"]), D=int(row["D"]), Ns=int(row["N_s"]), Ng=int(row["N_g"]),
+        m=int(row["m"]), a=int(row["a"]), e=int(row["e"]), T=float(row["T"]),
+        days=row["days"], K=int(row["K"]), leaves=row["leaves"])
+
+
+def infeasible_reason(inst):
+    """Cheap necessary conditions; returns a reason string or None."""
+    N, D, Ns, K = inst.N, inst.D, inst.Ns, inst.K
+    m, a, e = inst.m, inst.a, inst.e
+    demand = inst.daily_demand
+
+    if D == 0:
+        return None
+    if m + a + e > 0 and N == 0:
+        return "no nurses available at all"
+
+    for d in range(D):
+        if inst.is_surg_day[d]:
+            if Ns == 0:
+                return "surgical day with no surgical nurses"
+            if m == 0 or a == 0:
+                return "surgical day requires a B shift but m or a is zero"
+            if not any(not inst.on_leave[i][d] for i in range(Ns)):
+                return f"every surgical nurse is on leave on surgical day {d}"
+
+    for d in range(D):
+        free = sum(1 for i in range(N) if not inst.on_leave[i][d])
+        free_surg = sum(1 for i in range(Ns) if not inst.on_leave[i][d])
+        bonus = min(free_surg, min(m, a)) if inst.is_surg_day[d] else 0
+        if free + bonus < demand:
+            return f"day {d} has too few available nurses"
+
+    need = D * demand
+    rest_cap = D - D // 6
+    n_surg = inst.surg_from[0]
+    base_cap = 0
+    extra_b = 0
+    for i in range(N):
+        day_i = min(inst.workable_from[i][0], rest_cap)
+        c_i = min(K, day_i)
+        base_cap += c_i
+        if n_surg and i < Ns:
+            b_i = min(K // 2, day_i, (D + 1) // 2)
+            extra_b += max(0, min(K, day_i + b_i) - c_i)
+    cap = base_cap + (min(extra_b, n_surg * min(m, a)) if n_surg else 0)
+    if cap < need:
+        return "total nurse capacity below total demand"
+
+    n_surg = inst.surg_from[0]
+    if n_surg:
+        b_cap = 0
+        for i in range(Ns):
+            workable = inst.workable_from[i][0]
+            b_cap += min(K // 2, workable, (D + 1) // 2)
+        if b_cap < n_surg:
+            return "not enough surgical B capacity for all surgical days"
+    return None
+
+
+def empty_output(path):
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump({}, fh)
+
+
+def write_roster(grid, path):
+    """grid[i][d] -> the JSON object the verifier expects."""
+    solution = {}
+    for i, row in enumerate(grid):
+        for d, code in enumerate(row):
+            solution[f"N{i}_{d}"] = code
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(solution, fh, indent=1)
+    return solution
+
 
 POPCOUNT = [bin(i).count("1") for i in range(32)]
 
@@ -94,7 +212,7 @@ class Solver:
         Returns False when the day is provably unsatisfiable.  This is the
         Hall-style bound - for each shift we count how many nurses can still
         take it, and we also bound the total number of duty slots available."""
-        cap_m = cap_a = cap_e = cap_b = 0
+        cap_m = cap_a = cap_e = cap_b = cap_mab = 0
         duty = 0
         for n in range(self.inst.N):
             mk = masks[n]
@@ -106,44 +224,41 @@ class Solver:
                 cap_e += 1
             if mk & BIT_B:
                 cap_b += 1
+            if mk & (BIT_M | BIT_A | BIT_B):
+                cap_mab += 1
             if mk & ~BIT_R:
                 duty += 1
         # a B covers one M and one A simultaneously
-        if cap_m + cap_b < need_m or cap_a + cap_b < need_a or cap_e < need_e:
+        if (cap_m + cap_b < need_m or cap_a + cap_b < need_a or cap_e < need_e
+                or need_b > cap_b or cap_mab < need_m + need_a - need_b):
             return False
-        if need_b > cap_b:
-            return False
-        # every duty slot needs a distinct nurse (a B occupies one nurse for two)
-        if duty < need_m + need_a + need_e - min(cap_b, min(need_m, need_a)):
+        # every duty slot needs a distinct nurse (each B occupies one nurse for two)
+        if duty < need_m + need_a + need_e - min(need_b, min(need_m, need_a)):
             return False
         return True
 
     def lookahead_ok(self, d):
-        """Global capacity bound over the days still to be rostered.
-
-        Careful with B: it consumes two budget units and one calendar day, but
-        it covers two demand units (an M and an A at once).  A bound that
-        counts calendar days alone therefore *undercounts* what surgical
-        nurses can still deliver and will prune valid schedules on tight
-        instances - so the surgical slack is added back explicitly."""
+        """Global capacity bound over the days still to be rostered."""
         inst = self.inst
         nxt = d + 1
         if nxt >= inst.D:
             return True
-        remaining = (inst.D - nxt) * inst.daily_demand
+        rem_days = inst.D - nxt
+        remaining = rem_days * inst.daily_demand
+        rest_cap = rem_days - rem_days // 6
 
         cap = 0
-        for i in range(inst.N):
-            cap += min(inst.K - self.worked[i], inst.workable_from[i][nxt])
-        # Each B still placeable adds one unit of coverage beyond the
-        # day-count bound.  At most one B per remaining surgical day is useful
-        # for this bound, and each needs 2 spare budget units.
+        extra = 0
         n_surg_days = inst.surg_from[nxt]
+        for i in range(inst.N):
+            spare = inst.K - self.worked[i]
+            day_i = min(inst.workable_from[i][nxt], rest_cap)
+            base_i = min(spare, day_i)
+            cap += base_i
+            if n_surg_days and i < inst.Ns:
+                b_i = min(spare // 2, day_i, (rem_days + 1) // 2)
+                extra += max(0, min(spare, day_i + b_i) - base_i)
         if n_surg_days:
-            extra = 0
-            for i in range(inst.Ns):
-                spare = inst.K - self.worked[i]
-                extra += min(spare // 2, inst.workable_from[i][nxt])
             cap += min(extra, n_surg_days * min(inst.m, inst.a))
         if cap < remaining:
             return False
@@ -151,7 +266,8 @@ class Solver:
         if n_surg_days:
             bcap = 0
             for i in range(inst.Ns):
-                bcap += min((inst.K - self.worked[i]) // 2, inst.workable_from[i][nxt])
+                bcap += min((inst.K - self.worked[i]) // 2, inst.workable_from[i][nxt],
+                            (rem_days + 1) // 2)
             if bcap < n_surg_days:
                 return False
         return True
@@ -191,17 +307,25 @@ class Solver:
             return False
 
         masks = [self.base_mask(n, d) for n in range(inst.N)]
-        # how many B shifts to place today: >=1 on a surgical day, 0 otherwise
+        duty = sum(1 for n in range(inst.N) if masks[n] & ~BIT_R)
+        # how many B shifts to place today: enough to cover demand with available nurses
         if inst.is_surg_day[d]:
-            lo, hi = 1, min(inst.m, inst.a, sum(1 for n in range(inst.N) if masks[n] & BIT_B))
+            lo = max(1, inst.daily_demand - duty)
+            hi = min(inst.m, inst.a, sum(1 for n in range(inst.N) if masks[n] & BIT_B))
         else:
             lo = hi = 0
+            if duty < inst.daily_demand:
+                return False
         if hi < lo:
             return False
 
+        nbs = list(range(lo, hi + 1))
+        if inst.is_surg_day[d] and inst.daily_demand * 6 > inst.N * 5:
+            nbs.reverse()
+
         saved_exhaustive = self.exhaustive
         self.exhaustive = True
-        for nb in range(lo, hi + 1):
+        for nb in nbs:
             if not self.propagate(d, masks, inst.m, inst.a, inst.e, nb):
                 continue
             if self.assign(d, order, 0, inst.m - nb, inst.a - nb, inst.e, nb, masks):
@@ -238,6 +362,8 @@ class Solver:
         best_slack = None
         for code, need, bit in quotas:
             if need <= 0:
+                continue
+            if code == "E" and (rem_b > 0 or rem_m > 0 or rem_a > 0):
                 continue
             pool = [n for n in order
                     if masks[n] & bit and self.grid[n][d] == "R"
@@ -347,7 +473,7 @@ def main():
     inp, outp = sys.argv[1], sys.argv[2]
     inst = parse_input(inp)
     start = time.time()
-    deadline = start + max(1.0, inst.T - 1.0)
+    deadline = start + max(0.5, inst.T - min(0.5, 0.1 * inst.T))
 
     reason = infeasible_reason(inst)
     if reason is not None:

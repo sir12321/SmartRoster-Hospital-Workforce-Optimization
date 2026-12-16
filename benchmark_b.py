@@ -37,7 +37,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 import verifier  # noqa: E402
 from solvers import OPTIMISATION_SOLVERS  # noqa: E402
 
-SUITES = ["suite_001", "suite_002", "suite_003", "suite_004"]
+SUITES = ["suite_001", "suite_002", "suite_003", "suite_004", "suite_005", "suite_006"]
 
 
 def reference(suite, case):

@@ -58,8 +58,7 @@ python final/constraint_propagation_luby.py instance.csv out.json   # Part A
 python final/annealing_objective.py         instance.csv out.json   # Part B
 ```
 
-Both are standalone and stdlib-only. `final/_common.py` holds the shared
-parsing, constants and arithmetic infeasibility checks.
+Both are standalone and stdlib-only.
 
 ### Part A — `constraint_propagation_luby`
 
@@ -327,9 +326,8 @@ them showed up in the score.
 final/                              the chosen solvers
   constraint_propagation_luby.py      Part A (feasibility)
   annealing_objective.py              Part B (optimisation)
-  _common.py                          shared parsing, constants, infeasibility checks
 failed_attempts/
-  feasibility/                      the 17 other feasibility solvers
+  feasibility/                      the 17 other feasibility solvers (+ shared _common.py)
   optimisation/                     iterated_local_search.py
 tests/                              pytest suites (vendored verifier + test corpus)
 solvers.py                          which solver lives where (read by tests + benchmarks)
@@ -340,7 +338,8 @@ REPORT.md                           full write-up
 ```
 
 Every solver is standalone and stdlib-only (`smt_encoding_z3.py` also wants a
-`z3` binary). The attempts that reuse `_common.py` import it from `final/`.
+`z3` binary). The legacy attempts that reuse `_common.py` import it from
+`failed_attempts/feasibility/`.
 
 ```bash
 python final/constraint_propagation_luby.py instance.csv out.json
