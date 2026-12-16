@@ -38,10 +38,9 @@ Why the delta is computed per nurse
 import sys
 sys.setrecursionlimit(20000)
 import itertools
-import csv, json, time, random, math
+import json, time, random, math
 
 BIT_M, BIT_A, BIT_E, BIT_B, BIT_R = 1, 2, 4, 8, 16
-BIT = {'M': BIT_M, 'A': BIT_A, 'E': BIT_E, 'B': BIT_B, 'R': BIT_R}
 SHIFT_COST = {'M': 1, 'A': 1, 'E': 1, 'R': 0, 'B': 2}
 ALLOWED_AFTER = {
     '': ['M', 'A', 'E', 'B', 'R'],
@@ -65,13 +64,12 @@ RANK = {'R': 0, 'M': 1, 'A': 2, 'E': 3, 'B': 4}
 
 def parse_input(input_csv):
     with open(input_csv, 'r') as f:
-        header = f.readline().strip().split(',')
+        f.readline()
         vals = f.readline().strip().split(',')
     
     N = int(vals[0])
     D = int(vals[1])
     Ns = int(vals[2])
-    Ng = int(vals[3])
     req_m = int(vals[4])
     req_a = int(vals[5])
     req_e = int(vals[6])
@@ -79,16 +77,10 @@ def parse_input(input_csv):
     days = vals[8]
     max_shifts = int(vals[9])
     leaves = vals[10]
-    return N, D, Ns, Ng, req_m, req_a, req_e, T, days, max_shifts, leaves
+    return N, D, Ns, req_m, req_a, req_e, T, days, max_shifts, leaves
 
-def get_initial_roster(N, D, Ns, Ng, req_m, req_a, req_e, T, days, max_shifts, leaves, start_time, deadline, is_on_leave, workable_from, future_s_days):
+def get_initial_roster(N, D, Ns, req_m, req_a, req_e, T, days, max_shifts, start_time, deadline, is_on_leave, workable_from, future_s_days):
     total_shifts_needed = D * (req_m + req_a + req_e)
-    total_max_cap = N * max_shifts
-    if total_max_cap < total_shifts_needed:
-        return None
-
-    if future_s_days[0] > 0 and Ns == 0:
-        return None
 
     for d in range(D):
         if days[d] == 'S':
@@ -112,32 +104,15 @@ def get_initial_roster(N, D, Ns, Ng, req_m, req_a, req_e, T, days, max_shifts, l
     cb_shifts_worked = [0] * N
     cb_consecutive_work = [0] * N
 
-    def can_B_cb(n, d):
-        if n >= Ns: return False
-        if cb_shifts_worked[n] + 2 > max_shifts: return False
-        if cb_consecutive_work[n] >= 5: return False
+    def can_assign_cb(n, d, shift):
+        if shift == 'B' and n >= Ns:
+            return False
+        if cb_shifts_worked[n] + SHIFT_COST[shift] > max_shifts:
+            return False
+        if cb_consecutive_work[n] >= MAX_CONSECUTIVE:
+            return False
         prev = cb_roster[n][d - 1] if d > 0 else ''
-        if prev in ['M', 'E', 'B']: return False
-        return True
-
-    def can_M_cb(n, d):
-        if cb_shifts_worked[n] + 1 > max_shifts: return False
-        if cb_consecutive_work[n] >= 5: return False
-        prev = cb_roster[n][d - 1] if d > 0 else ''
-        if prev in ['M', 'E', 'B']: return False
-        return True
-
-    def can_A_cb(n, d):
-        if cb_shifts_worked[n] + 1 > max_shifts: return False
-        if cb_consecutive_work[n] >= 5: return False
-        prev = cb_roster[n][d - 1] if d > 0 else ''
-        if prev == 'B': return False
-        return True
-
-    def can_E_cb(n, d):
-        if cb_shifts_worked[n] + 1 > max_shifts: return False
-        if cb_consecutive_work[n] >= 5: return False
-        return True
+        return shift in ALLOWED_AFTER[prev]
 
     def apply_rest_cb(d, current_used):
         old_streaks = []
@@ -156,15 +131,6 @@ def get_initial_roster(N, D, Ns, Ng, req_m, req_a, req_e, T, days, max_shifts, l
     def backtrack_cb(d):
         if d == D: return True
         if time.time() > phase1_deadline: return False
-
-        shifts_needed = (D - d) * (req_m + req_a + req_e)
-        rem_cap = sum(max_shifts - cb_shifts_worked[i] for i in range(N))
-        if rem_cap < shifts_needed:
-            return False
-
-        b_cap = sum((max_shifts - cb_shifts_worked[i]) // 2 for i in range(Ns))
-        if b_cap < future_s_days[d]:
-            return False
 
         shift_sets = []
         if days[d] == 'G':
@@ -190,27 +156,24 @@ def get_initial_roster(N, D, Ns, Ng, req_m, req_a, req_e, T, days, max_shifts, l
                 if count == 0:
                     return assign_groups_cb(idx + 1, current_used)
 
-                capable = []
-                for n in range(N):
-                    if current_used[n] or is_on_leave[n][d]: continue
-                    if shift == 'B' and can_B_cb(n, d): capable.append(n)
-                    elif shift == 'M' and can_M_cb(n, d): capable.append(n)
-                    elif shift == 'A' and can_A_cb(n, d): capable.append(n)
-                    elif shift == 'E' and can_E_cb(n, d): capable.append(n)
+                capable = [
+                    n for n in range(N)
+                    if not current_used[n] and not is_on_leave[n][d] and can_assign_cb(n, d, shift)
+                ]
+
+                rem_s = future_s_days[d + 1]
+                rem_b_cap = sum((max_shifts - cb_shifts_worked[i]) // 2 for i in range(Ns)) if rem_s > 0 else 0
+                scarcity = rem_s / max(1, rem_b_cap) if rem_s > 0 else 0.0
 
                 def nurse_score_cb(n, s):
                     score = (cb_shifts_worked[n] / max(1, max_shifts)) * 100.0 + cb_consecutive_work[n] * 3.0
-                    rem_s = future_s_days[d + 1]
-                    if n < Ns and s in ('M', 'A', 'E'):
-                        if rem_s > 0:
-                            rem_b_cap = sum((max_shifts - cb_shifts_worked[i]) // 2 for i in range(Ns))
-                            if rem_b_cap <= rem_s + 2:
-                                b_left = max_shifts - cb_shifts_worked[n]
-                                if b_left % 2 == 0:
-                                    score += 50.0
-                            scarcity = rem_s / max(1, rem_b_cap)
-                            if scarcity > 0.8:
-                                score += 30.0 * scarcity
+                    if n < Ns and s in ('M', 'A', 'E') and rem_s > 0:
+                        if rem_b_cap <= rem_s + 2:
+                            b_left = max_shifts - cb_shifts_worked[n]
+                            if b_left % 2 == 0:
+                                score += 50.0
+                        if scarcity > 0.8:
+                            score += 30.0 * scarcity
                     if d + 1 < D and is_on_leave[n][d + 1]:
                         score -= 5.0
                     if d + 1 < D and days[d + 1] == 'S' and n < Ns:
@@ -279,18 +242,12 @@ def get_initial_roster(N, D, Ns, Ng, req_m, req_a, req_e, T, days, max_shifts, l
             if time.time() > deadline:
                 raise TimeoutError
 
-        if d == D: return True
-
         if idx == N:
             if rem_m != 0 or rem_a != 0 or rem_e != 0: return False
             if days[d] == 'S' and b_count == 0: return False
 
             nd = d + 1
             if nd == D: return True
-
-            rem_shifts_needed = (D - nd) * (req_m + req_a + req_e)
-            if sum(max_shifts - shifts_worked[i] for i in range(N)) < rem_shifts_needed:
-                return False
 
             rem_s = future_s_days[nd]
             if rem_s > 0 and sum(max_shifts - shifts_worked[i] for i in range(Ns)) < rem_s * 2:
@@ -328,7 +285,6 @@ def get_initial_roster(N, D, Ns, Ng, req_m, req_a, req_e, T, days, max_shifts, l
         avail |= BIT_R
 
         mask = base[n] & avail
-        if mask == 0: return False
 
         twin = -1
         if idx > 0:
@@ -339,6 +295,9 @@ def get_initial_roster(N, D, Ns, Ng, req_m, req_a, req_e, T, days, max_shifts, l
                         if workable_from[p][d] == workable_from[n][d]:
                             twin = p
 
+        rem_s = future_s_days[d + 1]
+        scarcity = rem_s / max(1, Ns)
+
         def shift_priority(s):
             weight = 0
             if s == 'B': weight = rem_m + rem_a + 20
@@ -346,9 +305,7 @@ def get_initial_roster(N, D, Ns, Ng, req_m, req_a, req_e, T, days, max_shifts, l
             elif s == 'A': weight = rem_a
             elif s == 'E': weight = rem_e
 
-            rem_s = future_s_days[d + 1]
             if rem_s > 0 and n < Ns:
-                scarcity = rem_s / max(1, Ns)
                 if scarcity > 1.2:
                     if s in ('M', 'A', 'E'): weight -= int(15 * scarcity)
                     if d + 1 < D and days[d + 1] == 'S' and s in ('M', 'E', 'B'): weight -= int(25 * scarcity)
@@ -364,18 +321,16 @@ def get_initial_roster(N, D, Ns, Ng, req_m, req_a, req_e, T, days, max_shifts, l
         order.sort(key=lambda x: x[1], reverse=True)
 
         domain = [x[0] for x in order]
-        if mask & BIT_R:
-            domain.append('R')
-            budget_n = max_shifts - shifts_worked[n]
-            workable_n = workable_from[n][d]
-            if not (budget_n >= workable_n and workable_n > 0) and len(domain) > 1:
-                if (rem_m + rem_a + rem_e) < nurses_left:
-                    domain.insert(0, domain.pop())
+        domain.append('R')
+        budget_n = max_shifts - shifts_worked[n]
+        workable_n = workable_from[n][d]
+        if not (budget_n >= workable_n and workable_n > 0) and len(domain) > 1:
+            if (rem_m + rem_a + rem_e) < nurses_left:
+                domain.insert(0, domain.pop())
 
         for shift in domain:
             if twin >= 0 and RANK[shift] > RANK[roster[twin][d]]: continue
             shift_cost = SHIFT_COST[shift]
-            if shifts_worked[n] + shift_cost > max_shifts: continue
 
             prev_streak = consecutive_work[n]
             roster[n][d] = shift
@@ -395,17 +350,13 @@ def get_initial_roster(N, D, Ns, Ng, req_m, req_a, req_e, T, days, max_shifts, l
 
         return False
 
-    import random
     success = False
-    tick[0] = 0
     compute_base(0)
     
     epsilon = 0.8
+    init_order = list(range(N))
     if random.random() < epsilon:
-        init_order = list(range(N))
         random.shuffle(init_order)
-    else:
-        init_order = sorted(range(N), key=lambda x: (shifts_worked[x], consecutive_work[x]))
         
     try:
         success = backtrack(0, 0, req_m, req_a, req_e, 0, init_order)
@@ -419,8 +370,7 @@ def get_initial_roster(N, D, Ns, Ng, req_m, req_a, req_e, T, days, max_shifts, l
 
 def solve(input_file, output_file):
     random.seed(42)
-    N, D, Ns, Ng, req_m, req_a, req_e, T, days, max_shifts, leaves = parse_input(input_file)
-    target_cost = 0.0
+    N, D, Ns, req_m, req_a, req_e, T, days, max_shifts, leaves = parse_input(input_file)
     start_time = time.time()
     deadline = start_time + T * 0.95
     
@@ -430,41 +380,67 @@ def solve(input_file, output_file):
     
 
     init_deadline = start_time + min(1.5, T * 0.20)
-    roster = get_initial_roster(N, D, Ns, Ng, req_m, req_a, req_e, T, days, max_shifts, leaves, start_time, init_deadline, is_on_leave, workable_from, future_s_days)
+    roster = get_initial_roster(N, D, Ns, req_m, req_a, req_e, T, days, max_shifts, start_time, init_deadline, is_on_leave, workable_from, future_s_days)
     
     if not roster:
         with open(output_file, 'w') as f: json.dump({}, f)
         return
-    is_on_leave = [[leaves[i * D + j] == 'L' for j in range(D)] for i in range(N)]
     
     m_cnt = [0] * N
     a_cnt = [0] * N
     e_cnt = [0] * N
-    shifts_worked_sa = [0] * N
-    for n in range(N):
-        for d in range(D):
-            s = roster[n][d]
-            if s == 'M': m_cnt[n] += 1; shifts_worked_sa[n] += 1
-            elif s == 'A': a_cnt[n] += 1; shifts_worked_sa[n] += 1
-            elif s == 'E': e_cnt[n] += 1; shifts_worked_sa[n] += 1
-            elif s == 'B': m_cnt[n] += 1; a_cnt[n] += 1; shifts_worked_sa[n] += 2
-            
-    def calc_total_cost():
-        c = 0
+
+    def recount_counts(grid):
         for i in range(N):
-            s = m_cnt[i] + a_cnt[i] + e_cnt[i]
-            c += (3 * m_cnt[i] - s)**2 + (3 * a_cnt[i] - s)**2 + (3 * e_cnt[i] - s)**2
-        return c / 3.0
+            mc = ac = ec = 0
+            for s in grid[i]:
+                if s == 'M': mc += 1
+                elif s == 'A': ac += 1
+                elif s == 'E': ec += 1
+                elif s == 'B': mc += 1; ac += 1
+            m_cnt[i], a_cnt[i], e_cnt[i] = mc, ac, ec
+
+    def nurse_var(n):
+        s = m_cnt[n] + a_cnt[n] + e_cnt[n]
+        return (3 * m_cnt[n] - s)**2 + (3 * a_cnt[n] - s)**2 + (3 * e_cnt[n] - s)**2
+
+    def shift_excess(n, shift):
+        sn = m_cnt[n] + a_cnt[n] + e_cnt[n]
+        if shift == 'M': return 3 * m_cnt[n] - sn
+        if shift == 'A': return 3 * a_cnt[n] - sn
+        if shift == 'E': return 3 * e_cnt[n] - sn
+        return 3 * (m_cnt[n] + a_cnt[n]) - 2 * sn
+
+    def pick_skewed_nurse():
+        best_var = -1
+        best_n = -1
+        for _ in range(4):
+            c = random.randint(0, N - 1)
+            if m_cnt[c] + a_cnt[c] + e_cnt[c] == 0:
+                continue
+            vc = nurse_var(c)
+            if vc > best_var:
+                best_var = vc
+                best_n = c
+        return best_n, best_var
+
+    recount_counts(roster)
+
+    def calc_total_cost():
+        return sum(nurse_var(i) for i in range(N)) / 3.0
         
+    total_demand = D * (req_m + req_a + req_e)
+    target_lb = 2.0 if (total_demand % 3 != 0) else 0.0
+
     best_cost = calc_total_cost()
     current_cost = best_cost
     best_roster = [list(r) for r in roster]
     
-    def cost_of(s): return 2 if s == 'B' else (0 if s == 'R' else 1)
-    def can_shift_sa(n, new_s, old_s, d, current_roster, current_sw):
+    def can_shift_sa(n, new_s, old_s, d, current_roster):
         if new_s == old_s: return True
         if is_on_leave[n][d] and new_s != 'R': return False
-        if current_sw + cost_of(new_s) - cost_of(old_s) > max_shifts: return False
+        current_sw = m_cnt[n] + a_cnt[n] + e_cnt[n]
+        if current_sw + SHIFT_COST[new_s] - SHIFT_COST[old_s] > max_shifts: return False
         if new_s == 'B' and n >= Ns: return False
         if new_s == 'B' and days[d] != 'S': return False
         prev_s = current_roster[n][d-1] if d > 0 else ''
@@ -477,7 +453,7 @@ def solve(input_file, output_file):
             while cd >= 0 and current_roster[n][cd] != 'R': streak += 1; cd -= 1
             cd = d + 1
             while cd < D and current_roster[n][cd] != 'R': streak += 1; cd += 1
-            if streak > 5: return False
+            if streak > MAX_CONSECUTIVE: return False
         return True
         
     def delta_cost(n, old_s, new_s):
@@ -491,77 +467,176 @@ def solve(input_file, output_file):
         nc = 3.0 * ((nm - nmu)**2 + (na - nmu)**2 + (ne - nmu)**2)
         return nc - oc, nm, na, ne
         
-    def is_valid_sched(n, sched):
-        for dd in range(D):
-            if is_on_leave[n][dd] and sched[dd] != 'R':
-                return False
-            if sched[dd] == 'B' and (n >= Ns or days[dd] != 'S'):
-                return False
-        for dd in range(1, D):
-            if sched[dd] not in ALLOWED_AFTER[sched[dd - 1]]:
-                return False
-        streak = 0
-        for dd in range(D):
-            if sched[dd] != 'R':
-                streak += 1
-                if streak > 5:
+    def can_set_two_days(n, d1, new1, d2, new2, grid):
+        if new1 != 'R' and is_on_leave[n][d1]: return False
+        if new2 != 'R' and is_on_leave[n][d2]: return False
+        if new1 == 'B' and (n >= Ns or days[d1] != 'S'): return False
+        if new2 == 'B' and (n >= Ns or days[d2] != 'S'): return False
+        row = grid[n]
+        sw = m_cnt[n] + a_cnt[n] + e_cnt[n]
+        sw += SHIFT_COST[new1] - SHIFT_COST[row[d1]] + SHIFT_COST[new2] - SHIFT_COST[row[d2]]
+        if sw > max_shifts: return False
+
+        def at(dd):
+            return new1 if dd == d1 else (new2 if dd == d2 else row[dd])
+
+        for dd in (d1 - 1, d1, d2 - 1, d2):
+            if 0 <= dd < D - 1:
+                if at(dd + 1) not in ALLOWED_AFTER[at(dd)]:
                     return False
-            else:
-                streak = 0
-        sw = sum(cost_of(sched[dd]) for dd in range(D))
-        if sw > max_shifts:
-            return False
+
+        for d_chk, s_chk in ((d1, new1), (d2, new2)):
+            if s_chk != 'R':
+                streak = 1
+                cd = d_chk - 1
+                while cd >= 0 and at(cd) != 'R':
+                    streak += 1
+                    if streak > MAX_CONSECUTIVE: return False
+                    cd -= 1
+                cd = d_chk + 1
+                while cd < D and at(cd) != 'R':
+                    streak += 1
+                    if streak > MAX_CONSECUTIVE: return False
+                    cd += 1
         return True
 
     sa_start_time = time.time()
     total_sa_time = max(0.1, deadline - sa_start_time)
     T_init = 8.0
-    T_min = 0.02
-    temp = T_init
+    T_min = 0.01
     iters = 0
     last_improve_time = time.time()
-    iters_since_improvement = 0
     roster_sa = [list(r) for r in best_roster]
+
+    def accept_move(td, sa_mode):
+        return (td < 0 or random.random() < math.exp(-td / max(0.001, temp))) if sa_mode else (td < -0.001)
+
+    def commit_move(td, updates, sa_mode):
+        nonlocal current_cost, best_cost, best_roster, last_improve_time
+        for n, nm, na, ne in updates:
+            m_cnt[n], a_cnt[n], e_cnt[n] = nm, na, ne
+        if sa_mode:
+            current_cost += td
+            if current_cost < best_cost - 0.001:
+                best_cost = current_cost
+                best_roster = [list(r) for r in roster_sa]
+                last_improve_time = time.time()
+        else:
+            best_cost += td
+
+    def try_merge2(d, pool_b, old_b, pool_r, old_r):
+        nr = max(pool_r, key=lambda n: shift_excess(n, old_r)) if random.random() < 0.7 else pool_r[0]
+        for nb in pool_b:
+            if can_shift_sa(nb, 'B', old_b, d, roster_sa):
+                dc1, nm1, na1, ne1 = delta_cost(nb, old_b, 'B')
+                dc2, nm2, na2, ne2 = delta_cost(nr, old_r, 'R')
+                td = dc1 + dc2
+                if accept_move(td, True):
+                    roster_sa[nb][d] = 'B'
+                    roster_sa[nr][d] = 'R'
+                    commit_move(td, ((nb, nm1, na1, ne1), (nr, nm2, na2, ne2)), True)
+                    return True
+        return False
+
+    def try_split2(d, b_on_d, r_on_d, to_b, to_r):
+        feas_r = [nr for nr in r_on_d if can_shift_sa(nr, to_r, 'R', d, roster_sa)]
+        if not feas_r:
+            return False
+        for nb in b_on_d:
+            if can_shift_sa(nb, to_b, 'B', d, roster_sa):
+                nr = max(feas_r, key=lambda n: (-shift_excess(n, to_r), -(m_cnt[n] + a_cnt[n] + e_cnt[n]))) if random.random() < 0.7 else feas_r[0]
+                dc1, nm1, na1, ne1 = delta_cost(nb, 'B', to_b)
+                dc2, nm2, na2, ne2 = delta_cost(nr, 'R', to_r)
+                td = dc1 + dc2
+                if accept_move(td, True):
+                    roster_sa[nb][d] = to_b
+                    roster_sa[nr][d] = to_r
+                    commit_move(td, ((nb, nm1, na1, ne1), (nr, nm2, na2, ne2)), True)
+                    return True
+        return False
+
+    def try_merge3(grid, d, ns, nm, na, sa_mode):
+        dc_s, nm_s, na_s, ne_s = delta_cost(ns, 'R', 'B')
+        dc_m, nm_m, na_m, ne_m = delta_cost(nm, 'M', 'R')
+        dc_a, nm_a, na_a, ne_a = delta_cost(na, 'A', 'R')
+        td = dc_s + dc_m + dc_a
+        if accept_move(td, sa_mode):
+            grid[ns][d] = 'B'
+            grid[nm][d] = 'R'
+            grid[na][d] = 'R'
+            commit_move(td, ((ns, nm_s, na_s, ne_s), (nm, nm_m, na_m, ne_m), (na, nm_a, na_a, ne_a)), sa_mode)
+            return True
+        return False
+
+    def try_cycle3(grid, d, n1, n2, n3, s1, s2, s3, sa_mode):
+        if not (can_shift_sa(n1, s1, 'M', d, grid) and
+                can_shift_sa(n2, s2, 'A', d, grid) and
+                can_shift_sa(n3, s3, 'E', d, grid)):
+            return False
+        dc1, nm1, na1, ne1 = delta_cost(n1, 'M', s1)
+        dc2, nm2, na2, ne2 = delta_cost(n2, 'A', s2)
+        dc3, nm3, na3, ne3 = delta_cost(n3, 'E', s3)
+        td = dc1 + dc2 + dc3
+        if accept_move(td, sa_mode):
+            grid[n1][d] = s1; grid[n2][d] = s2; grid[n3][d] = s3
+            commit_move(td, ((n1, nm1, na1, ne1), (n2, nm2, na2, ne2), (n3, nm3, na3, ne3)), sa_mode)
+            return True
+        return False
+
+    def try_swap2(grid, d, n1, n2, sa_mode):
+        s1, s2 = grid[n1][d], grid[n2][d]
+        if s1 != s2 and can_shift_sa(n1, s2, s1, d, grid) and can_shift_sa(n2, s1, s2, d, grid):
+            dc1, nm1, na1, ne1 = delta_cost(n1, s1, s2)
+            dc2, nm2, na2, ne2 = delta_cost(n2, s2, s1)
+            td = dc1 + dc2
+            if accept_move(td, sa_mode):
+                grid[n1][d], grid[n2][d] = s2, s1
+                commit_move(td, ((n1, nm1, na1, ne1), (n2, nm2, na2, ne2)), sa_mode)
+                return True
+        return False
     
-    n_range = range(N)
     surgical_days = [dd for dd in range(D) if days[dd] == 'S']
     has_surgical = len(surgical_days) > 0 and Ns >= 1 and N >= 2
 
-    active_swaps = []
+    swap_wheel = []
     if has_surgical:
-        active_swaps.append('merge_split')
+        swap_wheel.extend(['merge_split'] * 2)
     if D >= 2:
-        active_swaps.append('cross_day_trade')
-        active_swaps.append('cross_day_bridge')
-    active_swaps.append('cycle3')
-    active_swaps.append('consolidation')
-    active_swaps.append('rebalancing')
-    active_swaps.append('standard')
+        swap_wheel.extend(['cross_day_trade'] * 4)
+        swap_wheel.append('cross_day_bridge')
+    swap_wheel.extend(['cycle3'] * 2)
+    swap_wheel.extend(['consolidation'] * 3)
+    swap_wheel.extend(['rebalancing'] * 3)
+    swap_wheel.extend(['standard'] * 6)
+    wheel_len = len(swap_wheel)
 
-    curr_swap_idx = 0
-    swap_fails = 0
-    SWAP_TIMEOUT = max(1000, N * D * 2)
-    stagnant_cycles = 0
+    epoch_len = max(20000, min(100000, N * D * 45))
+    if total_sa_time < 3.0:
+        epoch_len = min(epoch_len, max(12000, int(total_sa_time * 35000)))
+    epoch_iters = 0
+    epoch_T = T_init
+    epoch_start_best = best_cost
+    no_improve_epochs = 0
     total_reheats = 0
-    
-    if best_cost <= target_cost + 0.001:
-        pass
-        
-    while time.time() < deadline and best_cost > target_cost + 0.001:
+    max_reheats = 10
+    sa_stagnation_limit = min(total_sa_time * 0.45, 5.0)
+    sa_hard_deadline = deadline - min(0.8, total_sa_time * 0.08)
+
+    while best_cost > target_lb + 0.001:
         iters += 1
-        iters_since_improvement += 1
-        
-        if not (iters & 2047):
+        epoch_iters += 1
+
+        if not (iters & 511):
             curr_t = time.time()
-            time_limit = deadline - start_time
-            if (curr_t - last_improve_time) > time_limit * 0.50:
+            if curr_t >= sa_hard_deadline:
                 break
-                
-        elapsed_ratio = min(1.0, max(0.0, (time.time() - sa_start_time) / total_sa_time))
-        temp = T_init * ((T_min / T_init) ** elapsed_ratio)
-        
-        current_swap = active_swaps[curr_swap_idx]
-        cost_before_step = best_cost
+            if no_improve_epochs >= 1 and (curr_t - last_improve_time) > sa_stagnation_limit:
+                break
+
+        progress = min(1.0, epoch_iters / epoch_len)
+        temp = epoch_T * ((T_min / epoch_T) ** progress)
+
+        current_swap = swap_wheel[iters % wheel_len]
 
         if current_swap == 'merge_split':
             d = random.choice(surgical_days)
@@ -572,199 +647,55 @@ def solve(input_file, output_file):
                 if m_on_d and a_on_d:
                     random.shuffle(m_on_d)
                     random.shuffle(a_on_d)
-                    merged = False
-                    for nb in m_on_d:
-                        if merged: break
-                        if nb < Ns and can_shift_sa(nb, 'B', 'M', d, roster_sa, shifts_worked_sa[nb]):
-                            for nr in a_on_d:
-                                if nr == nb: continue
-                                if not can_shift_sa(nr, 'R', 'A', d, roster_sa, shifts_worked_sa[nr]): continue
-                                dc1, nm1, na1, ne1 = delta_cost(nb, 'M', 'B')
-                                dc2, nm2, na2, ne2 = delta_cost(nr, 'A', 'R')
-                                td = dc1 + dc2
-                                if td < 0 or random.random() < math.exp(-td / max(0.001, temp)):
-                                    roster_sa[nb][d] = 'B'
-                                    roster_sa[nr][d] = 'R'
-                                    shifts_worked_sa[nb] += 1
-                                    shifts_worked_sa[nr] -= 1
-                                    m_cnt[nb], a_cnt[nb], e_cnt[nb] = nm1, na1, ne1
-                                    m_cnt[nr], a_cnt[nr], e_cnt[nr] = nm2, na2, ne2
-                                    current_cost += td
-                                    if current_cost < best_cost - 0.001:
-                                        best_cost = current_cost
-                                        best_roster = [list(r) for r in roster_sa]
-                                        iters_since_improvement = 0
-                                        last_improve_time = time.time()
-                                    merged = True
-                                break
+                    merged = try_merge2(d, m_on_d, 'M', a_on_d, 'A') or try_merge2(d, a_on_d, 'A', m_on_d, 'M')
                     if not merged:
-                        for nb in a_on_d:
-                            if merged: break
-                            if nb < Ns and can_shift_sa(nb, 'B', 'A', d, roster_sa, shifts_worked_sa[nb]):
-                                for nr in m_on_d:
-                                    if nr == nb: continue
-                                    if not can_shift_sa(nr, 'R', 'M', d, roster_sa, shifts_worked_sa[nr]): continue
-                                    dc1, nm1, na1, ne1 = delta_cost(nb, 'A', 'B')
-                                    dc2, nm2, na2, ne2 = delta_cost(nr, 'M', 'R')
-                                    td = dc1 + dc2
-                                    if td < 0 or random.random() < math.exp(-td / max(0.001, temp)):
-                                        roster_sa[nb][d] = 'B'
-                                        roster_sa[nr][d] = 'R'
-                                        shifts_worked_sa[nb] += 1
-                                        shifts_worked_sa[nr] -= 1
-                                        m_cnt[nb], a_cnt[nb], e_cnt[nb] = nm1, na1, ne1
-                                        m_cnt[nr], a_cnt[nr], e_cnt[nr] = nm2, na2, ne2
-                                        current_cost += td
-                                        if current_cost < best_cost - 0.001:
-                                            best_cost = current_cost
-                                            best_roster = [list(r) for r in roster_sa]
-                                            iters_since_improvement = 0
-                                            last_improve_time = time.time()
-                                        merged = True
-                                    break
-                    if not merged:
-                        resting_surg = [n for n in range(Ns) if roster_sa[n][d] == 'R' and can_shift_sa(n, 'B', 'R', d, roster_sa, shifts_worked_sa[n])]
+                        resting_surg = [n for n in range(Ns) if roster_sa[n][d] == 'R' and can_shift_sa(n, 'B', 'R', d, roster_sa)]
                         if resting_surg:
                             random.shuffle(resting_surg)
                             for ns in resting_surg:
                                 if merged: break
                                 for nm in m_on_d:
                                     if merged: break
-                                    if not can_shift_sa(nm, 'R', 'M', d, roster_sa, shifts_worked_sa[nm]): continue
                                     for na in a_on_d:
-                                        if na == nm: continue
-                                        if not can_shift_sa(na, 'R', 'A', d, roster_sa, shifts_worked_sa[na]): continue
-                                        dc_s, nm_s, na_s, ne_s = delta_cost(ns, 'R', 'B')
-                                        dc_m, nm_m, na_m, ne_m = delta_cost(nm, 'M', 'R')
-                                        dc_a, nm_a, na_a, ne_a = delta_cost(na, 'A', 'R')
-                                        td = dc_s + dc_m + dc_a
-                                        if td < 0 or random.random() < math.exp(-td / max(0.001, temp)):
-                                            roster_sa[ns][d] = 'B'
-                                            roster_sa[nm][d] = 'R'
-                                            roster_sa[na][d] = 'R'
-                                            shifts_worked_sa[ns] += 2
-                                            shifts_worked_sa[nm] -= 1
-                                            shifts_worked_sa[na] -= 1
-                                            m_cnt[ns], a_cnt[ns], e_cnt[ns] = nm_s, na_s, ne_s
-                                            m_cnt[nm], a_cnt[nm], e_cnt[nm] = nm_m, na_m, ne_m
-                                            m_cnt[na], a_cnt[na], e_cnt[na] = nm_a, na_a, ne_a
-                                            current_cost += td
-                                            if current_cost < best_cost - 0.001:
-                                                best_cost = current_cost
-                                                best_roster = [list(r) for r in roster_sa]
-                                                iters_since_improvement = 0
-                                                last_improve_time = time.time()
+                                        if try_merge3(roster_sa, d, ns, nm, na, True):
                                             merged = True
                                             break
             else:
-                b_on_d = [n for n in range(N) if roster_sa[n][d] == 'B']
+                b_on_d = [n for n in range(Ns) if roster_sa[n][d] == 'B']
                 r_on_d = [n for n in range(N) if roster_sa[n][d] == 'R']
                 if len(b_on_d) >= 2 and r_on_d:
                     random.shuffle(b_on_d)
                     random.shuffle(r_on_d)
-                    split_done = False
-                    for nb in b_on_d:
-                        if split_done: break
-                        if can_shift_sa(nb, 'M', 'B', d, roster_sa, shifts_worked_sa[nb]):
-                            for nr in r_on_d:
-                                if nr == nb: continue
-                                if not can_shift_sa(nr, 'A', 'R', d, roster_sa, shifts_worked_sa[nr]): continue
-                                dc1, nm1, na1, ne1 = delta_cost(nb, 'B', 'M')
-                                dc2, nm2, na2, ne2 = delta_cost(nr, 'R', 'A')
-                                td = dc1 + dc2
-                                if td < 0 or random.random() < math.exp(-td / max(0.001, temp)):
-                                    roster_sa[nb][d] = 'M'
-                                    roster_sa[nr][d] = 'A'
-                                    shifts_worked_sa[nb] -= 1
-                                    shifts_worked_sa[nr] += 1
-                                    m_cnt[nb], a_cnt[nb], e_cnt[nb] = nm1, na1, ne1
-                                    m_cnt[nr], a_cnt[nr], e_cnt[nr] = nm2, na2, ne2
-                                    current_cost += td
-                                    if current_cost < best_cost - 0.001:
-                                        best_cost = current_cost
-                                        best_roster = [list(r) for r in roster_sa]
-                                        iters_since_improvement = 0
-                                        last_improve_time = time.time()
-                                    split_done = True
-                                break
-                    if not split_done:
-                        for nb in b_on_d:
-                            if split_done: break
-                            if can_shift_sa(nb, 'A', 'B', d, roster_sa, shifts_worked_sa[nb]):
-                                for nr in r_on_d:
-                                    if nr == nb: continue
-                                    if not can_shift_sa(nr, 'M', 'R', d, roster_sa, shifts_worked_sa[nr]): continue
-                                    dc1, nm1, na1, ne1 = delta_cost(nb, 'B', 'A')
-                                    dc2, nm2, na2, ne2 = delta_cost(nr, 'R', 'M')
-                                    td = dc1 + dc2
-                                    if td < 0 or random.random() < math.exp(-td / max(0.001, temp)):
-                                        roster_sa[nb][d] = 'A'
-                                        roster_sa[nr][d] = 'M'
-                                        shifts_worked_sa[nb] -= 1
-                                        shifts_worked_sa[nr] += 1
-                                        m_cnt[nb], a_cnt[nb], e_cnt[nb] = nm1, na1, ne1
-                                        m_cnt[nr], a_cnt[nr], e_cnt[nr] = nm2, na2, ne2
-                                        current_cost += td
-                                        if current_cost < best_cost - 0.001:
-                                            best_cost = current_cost
-                                            best_roster = [list(r) for r in roster_sa]
-                                            iters_since_improvement = 0
-                                            last_improve_time = time.time()
-                                        split_done = True
-                                    break
+                    if not try_split2(d, b_on_d, r_on_d, 'M', 'A'):
+                        try_split2(d, b_on_d, r_on_d, 'A', 'M')
         elif current_swap == 'cross_day_bridge':
             d1, d2 = random.sample(range(D), 2)
             carriers = [n for n in range(N) if roster_sa[n][d1] in ('M', 'A', 'E') and roster_sa[n][d2] == 'R' and not is_on_leave[n][d2]]
             if carriers:
                 nA = random.choice(carriers)
                 s = roster_sa[nA][d1]
-                sched_A = roster_sa[nA][:]
-                sched_A[d1] = 'R'
-                sched_A[d2] = s
-                if is_valid_sched(nA, sched_A):
-                    r_on_d1 = [n for n in range(N) if n != nA and roster_sa[n][d1] == 'R' and not is_on_leave[n][d1]]
-                    s_on_d2 = [n for n in range(N) if n != nA and roster_sa[n][d2] == s]
+                if can_set_two_days(nA, d1, 'R', d2, s, roster_sa):
+                    r_on_d1 = [n for n in range(N) if roster_sa[n][d1] == 'R' and not is_on_leave[n][d1]]
+                    s_on_d2 = [n for n in range(N) if roster_sa[n][d2] == s]
                     if r_on_d1 and s_on_d2:
-                        def n1_ben(n):
-                            sn = m_cnt[n] + a_cnt[n] + e_cnt[n]
-                            return sn - 3*m_cnt[n] if s == 'M' else (sn - 3*a_cnt[n] if s == 'A' else sn - 3*e_cnt[n])
-                        n1 = max(r_on_d1, key=n1_ben) if random.random() < 0.7 else random.choice(r_on_d1)
-                        def n2_ben(n):
-                            sn = m_cnt[n] + a_cnt[n] + e_cnt[n]
-                            return 3*m_cnt[n] - sn if s == 'M' else (3*a_cnt[n] - sn if s == 'A' else 3*e_cnt[n] - sn)
-                        n2 = max(s_on_d2, key=n2_ben) if random.random() < 0.7 else random.choice(s_on_d2)
-                        if n1 != n2:
-                            sched_1 = roster_sa[n1][:]
-                            sched_1[d1] = s
-                            if is_valid_sched(n1, sched_1):
-                                sched_2 = roster_sa[n2][:]
-                                sched_2[d2] = 'R'
-                                if is_valid_sched(n2, sched_2):
-                                    dc1, nm1, na1, ne1 = delta_cost(n1, 'R', s)
-                                    dc2, nm2, na2, ne2 = delta_cost(n2, s, 'R')
-                                    total_delta = dc1 + dc2
-                                    if total_delta < 0 or random.random() < math.exp(-total_delta / max(0.001, temp)):
-                                        roster_sa[nA][d1] = 'R'
-                                        roster_sa[nA][d2] = s
-                                        roster_sa[n1][d1] = s
-                                        roster_sa[n2][d2] = 'R'
-                                        shifts_worked_sa[n1] += cost_of(s)
-                                        shifts_worked_sa[n2] -= cost_of(s)
-                                        m_cnt[n1], a_cnt[n1], e_cnt[n1] = nm1, na1, ne1
-                                        m_cnt[n2], a_cnt[n2], e_cnt[n2] = nm2, na2, ne2
-                                        current_cost += total_delta
-                                        if current_cost < best_cost - 0.001:
-                                            best_cost = current_cost
-                                            best_roster = [list(r) for r in roster_sa]
-                                            iters_since_improvement = 0
-                                            last_improve_time = time.time()
+                        n1 = max(r_on_d1, key=lambda n: -shift_excess(n, s)) if random.random() < 0.7 else random.choice(r_on_d1)
+                        n2 = max(s_on_d2, key=lambda n: shift_excess(n, s)) if random.random() < 0.7 else random.choice(s_on_d2)
+                        if n1 != n2 and can_shift_sa(n1, s, 'R', d1, roster_sa):
+                            dc1, nm1, na1, ne1 = delta_cost(n1, 'R', s)
+                            dc2, nm2, na2, ne2 = delta_cost(n2, s, 'R')
+                            total_delta = dc1 + dc2
+                            if accept_move(total_delta, True):
+                                roster_sa[nA][d1] = 'R'
+                                roster_sa[nA][d2] = s
+                                roster_sa[n1][d1] = s
+                                roster_sa[n2][d2] = 'R'
+                                commit_move(total_delta, ((n1, nm1, na1, ne1), (n2, nm2, na2, ne2)), True)
 
         elif current_swap == 'cross_day_trade':
             n1_cand = -1
             for _ in range(4):
                 c = random.randint(0, N - 1)
-                sc = m_cnt[c] + a_cnt[c] + e_cnt[c]
-                if sc > 0 and ((3*m_cnt[c]-sc)**2 + (3*a_cnt[c]-sc)**2 + (3*e_cnt[c]-sc)**2) > 0:
+                if m_cnt[c] + a_cnt[c] + e_cnt[c] > 0 and nurse_var(c) > 0:
                     n1_cand = c
                     break
             if n1_cand >= 0 and random.random() < 0.70:
@@ -778,41 +709,26 @@ def solve(input_file, output_file):
             else:
                 d1, d2 = random.sample(range(D), 2)
 
-            s1_allowed = ('M', 'A', 'E', 'B') if days[d1] == 'S' else ('M', 'A', 'E')
-            s2_allowed = ('M', 'A', 'E', 'B') if days[d2] == 'S' else ('M', 'A', 'E')
-            w1 = [n for n in range(N) if roster_sa[n][d1] in s1_allowed and roster_sa[n][d2] == 'R' and not is_on_leave[n][d2]]
-            w2 = [n for n in range(N) if roster_sa[n][d1] == 'R' and not is_on_leave[n][d1] and roster_sa[n][d2] in s2_allowed]
+            w1 = [n for n in range(N) if roster_sa[n][d1] != 'R' and roster_sa[n][d2] == 'R' and not is_on_leave[n][d2]]
+            w2 = [n for n in range(N) if roster_sa[n][d1] == 'R' and not is_on_leave[n][d1] and roster_sa[n][d2] != 'R']
             if w1 and w2:
                 n1 = n1_cand if n1_cand in w1 else random.choice(w1)
                 n2 = random.choice(w2)
-                if n1 != n2:
-                    s1 = roster_sa[n1][d1]
-                    s2 = roster_sa[n2][d2]
-                    h7_ok = True
-                    if days[d1] == 'S' and s1 == 'B' and s2 != 'B':
-                        if sum(1 for n in range(N) if roster_sa[n][d1] == 'B') < 2: h7_ok = False
-                    if days[d2] == 'S' and s2 == 'B' and s1 != 'B':
-                        if sum(1 for n in range(N) if roster_sa[n][d2] == 'B') < 2: h7_ok = False
-                    if h7_ok:
-                        sched_1 = roster_sa[n1][:]; sched_1[d1] = 'R'; sched_1[d2] = s2
-                        sched_2 = roster_sa[n2][:]; sched_2[d1] = s1; sched_2[d2] = 'R'
-                        if is_valid_sched(n1, sched_1) and is_valid_sched(n2, sched_2):
-                            dc1, nm1, na1, ne1 = delta_cost(n1, s1, s2)
-                            dc2, nm2, na2, ne2 = delta_cost(n2, s2, s1)
-                            total_delta = dc1 + dc2
-                            if total_delta < 0 or random.random() < math.exp(-total_delta / max(0.001, temp)):
-                                roster_sa[n1][d1] = 'R'; roster_sa[n1][d2] = s2
-                                roster_sa[n2][d1] = s1; roster_sa[n2][d2] = 'R'
-                                shifts_worked_sa[n1] += cost_of(s2) - cost_of(s1)
-                                shifts_worked_sa[n2] += cost_of(s1) - cost_of(s2)
-                                m_cnt[n1], a_cnt[n1], e_cnt[n1] = nm1, na1, ne1
-                                m_cnt[n2], a_cnt[n2], e_cnt[n2] = nm2, na2, ne2
-                                current_cost += total_delta
-                                if current_cost < best_cost - 0.001:
-                                    best_cost = current_cost
-                                    best_roster = [list(r) for r in roster_sa]
-                                    iters_since_improvement = 0
-                                    last_improve_time = time.time()
+                s1 = roster_sa[n1][d1]
+                s2 = roster_sa[n2][d2]
+                h7_ok = True
+                if days[d1] == 'S' and s1 == 'B' and s2 != 'B':
+                    if sum(1 for n in range(Ns) if roster_sa[n][d1] == 'B') < 2: h7_ok = False
+                if days[d2] == 'S' and s2 == 'B' and s1 != 'B':
+                    if sum(1 for n in range(Ns) if roster_sa[n][d2] == 'B') < 2: h7_ok = False
+                if h7_ok and can_set_two_days(n1, d1, 'R', d2, s2, roster_sa) and can_set_two_days(n2, d1, s1, d2, 'R', roster_sa):
+                    dc1, nm1, na1, ne1 = delta_cost(n1, s1, s2)
+                    dc2, nm2, na2, ne2 = delta_cost(n2, s2, s1)
+                    total_delta = dc1 + dc2
+                    if accept_move(total_delta, True):
+                        roster_sa[n1][d1] = 'R'; roster_sa[n1][d2] = s2
+                        roster_sa[n2][d1] = s1; roster_sa[n2][d2] = 'R'
+                        commit_move(total_delta, ((n1, nm1, na1, ne1), (n2, nm2, na2, ne2)), True)
 
         elif current_swap == 'cycle3':
             d = random.randint(0, D - 1)
@@ -823,64 +739,12 @@ def solve(input_file, output_file):
                 n1 = random.choice(m_on_d)
                 n2 = random.choice(a_on_d)
                 n3 = random.choice(e_on_d)
-                if len({n1, n2, n3}) == 3:
-                    rot_done = False
-                    if (can_shift_sa(n1, 'A', 'M', d, roster_sa, shifts_worked_sa[n1]) and
-                        can_shift_sa(n2, 'E', 'A', d, roster_sa, shifts_worked_sa[n2]) and
-                        can_shift_sa(n3, 'M', 'E', d, roster_sa, shifts_worked_sa[n3])):
-                        dc1, nm1, na1, ne1 = delta_cost(n1, 'M', 'A')
-                        dc2, nm2, na2, ne2 = delta_cost(n2, 'A', 'E')
-                        dc3, nm3, na3, ne3 = delta_cost(n3, 'E', 'M')
-                        total_delta = dc1 + dc2 + dc3
-                        if total_delta < 0 or random.random() < math.exp(-total_delta / max(0.001, temp)):
-                            roster_sa[n1][d] = 'A'
-                            roster_sa[n2][d] = 'E'
-                            roster_sa[n3][d] = 'M'
-                            m_cnt[n1], a_cnt[n1], e_cnt[n1] = nm1, na1, ne1
-                            m_cnt[n2], a_cnt[n2], e_cnt[n2] = nm2, na2, ne2
-                            m_cnt[n3], a_cnt[n3], e_cnt[n3] = nm3, na3, ne3
-                            current_cost += total_delta
-                            if current_cost < best_cost - 0.001:
-                                best_cost = current_cost
-                                best_roster = [list(r) for r in roster_sa]
-                                iters_since_improvement = 0
-                                last_improve_time = time.time()
-                            rot_done = True
-
-                    if not rot_done:
-                        if (can_shift_sa(n1, 'E', 'M', d, roster_sa, shifts_worked_sa[n1]) and
-                            can_shift_sa(n2, 'M', 'A', d, roster_sa, shifts_worked_sa[n2]) and
-                            can_shift_sa(n3, 'A', 'E', d, roster_sa, shifts_worked_sa[n3])):
-                            dc1, nm1, na1, ne1 = delta_cost(n1, 'M', 'E')
-                            dc2, nm2, na2, ne2 = delta_cost(n2, 'A', 'M')
-                            dc3, nm3, na3, ne3 = delta_cost(n3, 'E', 'A')
-                            total_delta = dc1 + dc2 + dc3
-                            if total_delta < 0 or random.random() < math.exp(-total_delta / max(0.001, temp)):
-                                roster_sa[n1][d] = 'E'
-                                roster_sa[n2][d] = 'M'
-                                roster_sa[n3][d] = 'A'
-                                m_cnt[n1], a_cnt[n1], e_cnt[n1] = nm1, na1, ne1
-                                m_cnt[n2], a_cnt[n2], e_cnt[n2] = nm2, na2, ne2
-                                m_cnt[n3], a_cnt[n3], e_cnt[n3] = nm3, na3, ne3
-                                current_cost += total_delta
-                                if current_cost < best_cost - 0.001:
-                                    best_cost = current_cost
-                                    best_roster = [list(r) for r in roster_sa]
-                                    iters_since_improvement = 0
-                                    last_improve_time = time.time()
+                if not try_cycle3(roster_sa, d, n1, n2, n3, 'A', 'E', 'M', True):
+                    try_cycle3(roster_sa, d, n1, n2, n3, 'E', 'M', 'A', True)
 
         elif current_swap == 'consolidation':
-            best_var = -1
-            n1 = -1
-            for _ in range(4):
-                c = random.randint(0, N - 1)
-                sc = m_cnt[c] + a_cnt[c] + e_cnt[c]
-                if sc == 0: continue
-                vc = (3*m_cnt[c]-sc)**2 + (3*a_cnt[c]-sc)**2 + (3*e_cnt[c]-sc)**2
-                if vc > best_var:
-                    best_var = vc
-                    n1 = c
-            if n1 >= 0 and best_var > 0:
+            n1, best_var = pick_skewed_nurse()
+            if best_var > 0:
                 sc = m_cnt[n1] + a_cnt[n1] + e_cnt[n1]
                 avg = sc / 3.0
                 excess = []
@@ -894,46 +758,21 @@ def solve(input_file, output_file):
                     days_with = [dd for dd in range(D) if roster_sa[n1][dd] == target_shift]
                     if days_with:
                         d = random.choice(days_with)
-                        cand_pool = range(Ns) if target_shift == 'B' else range(N)
-                        r_nurses = [n for n in cand_pool if n != n1 and roster_sa[n][d] == 'R'
-                                    and can_shift_sa(n, target_shift, 'R', d, roster_sa, shifts_worked_sa[n])]
-                        if r_nurses and can_shift_sa(n1, 'R', target_shift, d, roster_sa, shifts_worked_sa[n1]):
-                            def cons_benefit(n):
-                                sn = m_cnt[n] + a_cnt[n] + e_cnt[n]
-                                if target_shift == 'M': return sn - 3*m_cnt[n]
-                                elif target_shift == 'A': return sn - 3*a_cnt[n]
-                                elif target_shift == 'E': return sn - 3*e_cnt[n]
-                                else: return 2 * sn - 3 * (m_cnt[n] + a_cnt[n])
-                            n2 = max(r_nurses, key=cons_benefit)
+                        r_nurses = [n for n in range(N) if roster_sa[n][d] == 'R'
+                                    and can_shift_sa(n, target_shift, 'R', d, roster_sa)]
+                        if r_nurses:
+                            n2 = max(r_nurses, key=lambda n: (-shift_excess(n, target_shift), -(m_cnt[n] + a_cnt[n] + e_cnt[n]))) if random.random() < 0.8 else random.choice(r_nurses)
                             dc1, nm1, na1, ne1 = delta_cost(n1, target_shift, 'R')
                             dc2, nm2, na2, ne2 = delta_cost(n2, 'R', target_shift)
                             total_delta = dc1 + dc2
-                            if total_delta < 0 or random.random() < math.exp(-total_delta / max(0.001, temp)):
+                            if accept_move(total_delta, True):
                                 roster_sa[n1][d] = 'R'
                                 roster_sa[n2][d] = target_shift
-                                shifts_worked_sa[n1] += cost_of('R') - cost_of(target_shift)
-                                shifts_worked_sa[n2] += cost_of(target_shift) - cost_of('R')
-                                m_cnt[n1], a_cnt[n1], e_cnt[n1] = nm1, na1, ne1
-                                m_cnt[n2], a_cnt[n2], e_cnt[n2] = nm2, na2, ne2
-                                current_cost += total_delta
-                                if current_cost < best_cost - 0.001:
-                                    best_cost = current_cost
-                                    best_roster = [list(r) for r in roster_sa]
-                                    iters_since_improvement = 0
-                                    last_improve_time = time.time()
+                                commit_move(total_delta, ((n1, nm1, na1, ne1), (n2, nm2, na2, ne2)), True)
 
         elif current_swap == 'rebalancing':
-            best_var = -1
-            n1 = -1
-            for _ in range(4):
-                c = random.randint(0, N - 1)
-                sc = m_cnt[c] + a_cnt[c] + e_cnt[c]
-                if sc == 0: continue
-                vc = (3*m_cnt[c]-sc)**2 + (3*a_cnt[c]-sc)**2 + (3*e_cnt[c]-sc)**2
-                if vc > best_var:
-                    best_var = vc
-                    n1 = c
-            if n1 >= 0 and best_var > 0:
+            n1, best_var = pick_skewed_nurse()
+            if best_var > 0:
                 sc = m_cnt[n1] + a_cnt[n1] + e_cnt[n1]
                 avg = sc / 3.0
                 deficit = []
@@ -945,153 +784,76 @@ def solve(input_file, output_file):
                     rest_days = [dd for dd in range(D) if roster_sa[n1][dd] == 'R' and not is_on_leave[n1][dd]]
                     if rest_days:
                         d = random.choice(rest_days)
-                        donors = [n for n in range(N) if n != n1 and roster_sa[n][d] == want_shift
-                                  and can_shift_sa(n, 'R', want_shift, d, roster_sa, shifts_worked_sa[n])]
-                        if donors and can_shift_sa(n1, want_shift, 'R', d, roster_sa, shifts_worked_sa[n1]):
-                            def rebal_score(n):
-                                sn = m_cnt[n] + a_cnt[n] + e_cnt[n]
-                                if want_shift == 'M': return 3*m_cnt[n] - sn
-                                elif want_shift == 'A': return 3*a_cnt[n] - sn
-                                else: return 3*e_cnt[n] - sn
-                            n2 = max(donors, key=rebal_score)
+                        donors = [n for n in range(N) if roster_sa[n][d] == want_shift]
+                        if donors and can_shift_sa(n1, want_shift, 'R', d, roster_sa):
+                            n2 = max(donors, key=lambda n: (shift_excess(n, want_shift), m_cnt[n] + a_cnt[n] + e_cnt[n])) if random.random() < 0.8 else random.choice(donors)
                             dc1, nm1, na1, ne1 = delta_cost(n1, 'R', want_shift)
                             dc2, nm2, na2, ne2 = delta_cost(n2, want_shift, 'R')
                             total_delta = dc1 + dc2
-                            if total_delta < 0 or random.random() < math.exp(-total_delta / max(0.001, temp)):
+                            if accept_move(total_delta, True):
                                 roster_sa[n1][d] = want_shift
                                 roster_sa[n2][d] = 'R'
-                                shifts_worked_sa[n1] += cost_of(want_shift) - cost_of('R')
-                                shifts_worked_sa[n2] += cost_of('R') - cost_of(want_shift)
-                                m_cnt[n1], a_cnt[n1], e_cnt[n1] = nm1, na1, ne1
-                                m_cnt[n2], a_cnt[n2], e_cnt[n2] = nm2, na2, ne2
-                                current_cost += total_delta
-                                if current_cost < best_cost - 0.001:
-                                    best_cost = current_cost
-                                    best_roster = [list(r) for r in roster_sa]
-                                    iters_since_improvement = 0
-                                    last_improve_time = time.time()
+                                commit_move(total_delta, ((n1, nm1, na1, ne1), (n2, nm2, na2, ne2)), True)
 
         elif current_swap == 'standard':
             d = random.randint(0, D - 1)
             if random.random() < 0.75 and N >= 4:
-                c1, c2, c3, c4 = random.sample(n_range, 4)
-                s1 = m_cnt[c1] + a_cnt[c1] + e_cnt[c1]; v1 = (3*m_cnt[c1]-s1)**2 + (3*a_cnt[c1]-s1)**2 + (3*e_cnt[c1]-s1)**2
-                s2 = m_cnt[c2] + a_cnt[c2] + e_cnt[c2]; v2 = (3*m_cnt[c2]-s2)**2 + (3*a_cnt[c2]-s2)**2 + (3*e_cnt[c2]-s2)**2
-                n1 = c1 if v1 > v2 else c2
-                s3 = m_cnt[c3] + a_cnt[c3] + e_cnt[c3]; v3 = (3*m_cnt[c3]-s3)**2 + (3*a_cnt[c3]-s3)**2 + (3*e_cnt[c3]-s3)**2
-                s4 = m_cnt[c4] + a_cnt[c4] + e_cnt[c4]; v4 = (3*m_cnt[c4]-s4)**2 + (3*a_cnt[c4]-s4)**2 + (3*e_cnt[c4]-s4)**2
-                n2 = c3 if v3 > v4 else c4
-                if n1 == n2: n1, n2 = random.sample(n_range, 2)
+                c1, c2, c3, c4 = random.sample(range(N), 4)
+                n1 = c1 if nurse_var(c1) > nurse_var(c2) else c2
+                n2 = c3 if nurse_var(c3) > nurse_var(c4) else c4
+                if n1 == n2: n1, n2 = random.sample(range(N), 2)
             elif N >= 2:
-                n1, n2 = random.sample(n_range, 2)
+                n1, n2 = random.sample(range(N), 2)
             else:
                 n1, n2 = 0, 0
 
-            s1, s2 = roster_sa[n1][d], roster_sa[n2][d]
-            if s1 != s2 and can_shift_sa(n1, s2, s1, d, roster_sa, shifts_worked_sa[n1]) and can_shift_sa(n2, s1, s2, d, roster_sa, shifts_worked_sa[n2]):
-                dc1, nm1, na1, ne1 = delta_cost(n1, s1, s2)
-                dc2, nm2, na2, ne2 = delta_cost(n2, s2, s1)
-                total_delta = dc1 + dc2
+            try_swap2(roster_sa, d, n1, n2, True)
 
-                if total_delta < 0 or random.random() < math.exp(-total_delta / max(0.001, temp)):
-                    roster_sa[n1][d], roster_sa[n2][d] = s2, s1
-                    shifts_worked_sa[n1] += cost_of(s2) - cost_of(s1)
-                    shifts_worked_sa[n2] += cost_of(s1) - cost_of(s2)
-                    m_cnt[n1], a_cnt[n1], e_cnt[n1] = nm1, na1, ne1
-                    m_cnt[n2], a_cnt[n2], e_cnt[n2] = nm2, na2, ne2
-                    current_cost += total_delta
-
-                    if current_cost < best_cost - 0.001:
-                        best_cost = current_cost
-                        best_roster = [list(r) for r in roster_sa]
-                        iters_since_improvement = 0
-                        last_improve_time = time.time()
-
-        if best_cost < cost_before_step - 0.001:
-            swap_fails = 0
-            stagnant_cycles = 0
-        else:
-            swap_fails += 1
-            if swap_fails >= SWAP_TIMEOUT:
-                curr_swap_idx = (curr_swap_idx + 1) % len(active_swaps)
-                swap_fails = 0
-                if curr_swap_idx == 0:
-                    stagnant_cycles += 1
-                    if stagnant_cycles >= 2:
-                        if time.time() - last_improve_time < min(T * 0.4, 5.0) and total_reheats < 10:
-                            total_reheats += 1
-                            temp = min(20.0, temp * 1.5)
-                            stagnant_cycles = 0
-                            roster_sa = [list(r) for r in best_roster]
-                            current_cost = best_cost
-                            for i in range(N):
-                                m_cnt[i] = sum(1 for d_idx in range(D) if roster_sa[i][d_idx] in ('M', 'B'))
-                                a_cnt[i] = sum(1 for d_idx in range(D) if roster_sa[i][d_idx] in ('A', 'B'))
-                                e_cnt[i] = sum(1 for d_idx in range(D) if roster_sa[i][d_idx] == 'E')
-                                shifts_worked_sa[i] = sum(cost_of(roster_sa[i][d_idx]) for d_idx in range(D))
-                        else:
-                            break
+        if epoch_iters >= epoch_len:
+            if best_cost < epoch_start_best - 0.001:
+                no_improve_epochs = 0
+            else:
+                no_improve_epochs += 1
+            curr_t = time.time()
+            if no_improve_epochs >= 3 or total_reheats >= max_reheats or curr_t >= sa_hard_deadline or (curr_t - last_improve_time) > sa_stagnation_limit:
+                break
+            total_reheats += 1
+            epoch_iters = 0
+            epoch_start_best = best_cost
+            epoch_T = max(0.8, T_init * (0.7 ** total_reheats))
+            roster_sa = [list(r) for r in best_roster]
+            current_cost = best_cost
+            recount_counts(roster_sa)
                 
-    roster_final = [list(r) for r in best_roster]
-    for i in range(N):
-        m_cnt[i] = sum(1 for d_idx in range(D) if roster_final[i][d_idx] in ('M', 'B'))
-        a_cnt[i] = sum(1 for d_idx in range(D) if roster_final[i][d_idx] in ('A', 'B'))
-        e_cnt[i] = sum(1 for d_idx in range(D) if roster_final[i][d_idx] == 'E')
-        shifts_worked_sa[i] = sum(cost_of(roster_final[i][d_idx]) for d_idx in range(D))
+    roster_final = best_roster
+    recount_counts(roster_final)
 
     cleanup_deadline = min(start_time + T * 0.98, time.time() + 1.5)
     improved = True
-    while improved and time.time() < cleanup_deadline and best_cost > target_cost + 0.001:
+    while improved and time.time() < cleanup_deadline and best_cost > target_lb + 0.001:
         improved = False
         for d in range(D):
             if improved or time.time() >= cleanup_deadline: break
             for n1 in range(N):
                 if improved: break
-                s1 = roster_final[n1][d]
                 for n2 in range(n1 + 1, N):
-                    s2 = roster_final[n2][d]
-                    if s1 != s2 and can_shift_sa(n1, s2, s1, d, roster_final, shifts_worked_sa[n1]) and can_shift_sa(n2, s1, s2, d, roster_final, shifts_worked_sa[n2]):
-                        dc1, nm1, na1, ne1 = delta_cost(n1, s1, s2)
-                        dc2, nm2, na2, ne2 = delta_cost(n2, s2, s1)
-                        if dc1 + dc2 < -0.001:
-                            roster_final[n1][d], roster_final[n2][d] = s2, s1
-                            shifts_worked_sa[n1] += cost_of(s2) - cost_of(s1)
-                            shifts_worked_sa[n2] += cost_of(s1) - cost_of(s2)
-                            m_cnt[n1], a_cnt[n1], e_cnt[n1] = nm1, na1, ne1
-                            m_cnt[n2], a_cnt[n2], e_cnt[n2] = nm2, na2, ne2
-                            best_cost += dc1 + dc2
-                            best_roster = [list(r) for r in roster_final]
-                            improved = True
-                            break
+                    if try_swap2(roster_final, d, n1, n2, False):
+                        improved = True
+                        break
 
         if not improved and has_surgical and time.time() < cleanup_deadline:
             for d in surgical_days:
                 if improved: break
                 m_on_d = [n for n in range(N) if roster_final[n][d] == 'M']
                 a_on_d = [n for n in range(N) if roster_final[n][d] == 'A']
-                resting_surg = [n for n in range(Ns) if roster_final[n][d] == 'R' and can_shift_sa(n, 'B', 'R', d, roster_final, shifts_worked_sa[n])]
+                resting_surg = [n for n in range(Ns) if roster_final[n][d] == 'R' and can_shift_sa(n, 'B', 'R', d, roster_final)]
                 if resting_surg and m_on_d and a_on_d:
                     for ns in resting_surg:
                         if improved: break
                         for nm in m_on_d:
-                            if improved or not can_shift_sa(nm, 'R', 'M', d, roster_final, shifts_worked_sa[nm]): continue
+                            if improved: break
                             for na in a_on_d:
-                                if na == nm or not can_shift_sa(na, 'R', 'A', d, roster_final, shifts_worked_sa[na]): continue
-                                dc_s, nm_s, na_s, ne_s = delta_cost(ns, 'R', 'B')
-                                dc_m, nm_m, na_m, ne_m = delta_cost(nm, 'M', 'R')
-                                dc_a, nm_a, na_a, ne_a = delta_cost(na, 'A', 'R')
-                                if dc_s + dc_m + dc_a < -0.001:
-                                    roster_final[ns][d] = 'B'
-                                    roster_final[nm][d] = 'R'
-                                    roster_final[na][d] = 'R'
-                                    shifts_worked_sa[ns] += 2
-                                    shifts_worked_sa[nm] -= 1
-                                    shifts_worked_sa[na] -= 1
-                                    m_cnt[ns], a_cnt[ns], e_cnt[ns] = nm_s, na_s, ne_s
-                                    m_cnt[nm], a_cnt[nm], e_cnt[nm] = nm_m, na_m, ne_m
-                                    m_cnt[na], a_cnt[na], e_cnt[na] = nm_a, na_a, ne_a
-                                    best_cost += dc_s + dc_m + dc_a
-                                    best_roster = [list(r) for r in roster_final]
+                                if try_merge3(roster_final, d, ns, nm, na, False):
                                     improved = True
                                     break
 
@@ -1106,38 +868,42 @@ def solve(input_file, output_file):
                     for n2 in a_on_d:
                         if improved: break
                         for n3 in e_on_d:
-                            if (can_shift_sa(n1, 'A', 'M', d, roster_final, shifts_worked_sa[n1]) and
-                                can_shift_sa(n2, 'E', 'A', d, roster_final, shifts_worked_sa[n2]) and
-                                can_shift_sa(n3, 'M', 'E', d, roster_final, shifts_worked_sa[n3])):
-                                dc1, nm1, na1, ne1 = delta_cost(n1, 'M', 'A')
-                                dc2, nm2, na2, ne2 = delta_cost(n2, 'A', 'E')
-                                dc3, nm3, na3, ne3 = delta_cost(n3, 'E', 'M')
-                                if dc1 + dc2 + dc3 < -0.001:
-                                    roster_final[n1][d] = 'A'; roster_final[n2][d] = 'E'; roster_final[n3][d] = 'M'
-                                    m_cnt[n1], a_cnt[n1], e_cnt[n1] = nm1, na1, ne1
-                                    m_cnt[n2], a_cnt[n2], e_cnt[n2] = nm2, na2, ne2
-                                    m_cnt[n3], a_cnt[n3], e_cnt[n3] = nm3, na3, ne3
-                                    best_cost += dc1 + dc2 + dc3
-                                    best_roster = [list(r) for r in roster_final]
-                                    improved = True
-                                    break
-                            if (can_shift_sa(n1, 'E', 'M', d, roster_final, shifts_worked_sa[n1]) and
-                                can_shift_sa(n2, 'M', 'A', d, roster_final, shifts_worked_sa[n2]) and
-                                can_shift_sa(n3, 'A', 'E', d, roster_final, shifts_worked_sa[n3])):
-                                dc1, nm1, na1, ne1 = delta_cost(n1, 'M', 'E')
-                                dc2, nm2, na2, ne2 = delta_cost(n2, 'A', 'M')
-                                dc3, nm3, na3, ne3 = delta_cost(n3, 'E', 'A')
-                                if dc1 + dc2 + dc3 < -0.001:
-                                    roster_final[n1][d] = 'E'; roster_final[n2][d] = 'M'; roster_final[n3][d] = 'A'
-                                    m_cnt[n1], a_cnt[n1], e_cnt[n1] = nm1, na1, ne1
-                                    m_cnt[n2], a_cnt[n2], e_cnt[n2] = nm2, na2, ne2
-                                    m_cnt[n3], a_cnt[n3], e_cnt[n3] = nm3, na3, ne3
-                                    best_cost += dc1 + dc2 + dc3
-                                    best_roster = [list(r) for r in roster_final]
+                            if (try_cycle3(roster_final, d, n1, n2, n3, 'A', 'E', 'M', False) or
+                                try_cycle3(roster_final, d, n1, n2, n3, 'E', 'M', 'A', False)):
+                                improved = True
+                                break
+
+        if not improved and D >= 2 and time.time() < cleanup_deadline:
+            b_counts_d = [sum(1 for n in range(Ns) if roster_final[n][d] == 'B') for d in range(D)]
+            skewed = [n for n in range(N) if nurse_var(n) > 0]
+            for n1 in skewed:
+                if improved or time.time() >= cleanup_deadline: break
+                work_d = [d for d in range(D) if roster_final[n1][d] != 'R']
+                rest_d = [d for d in range(D) if roster_final[n1][d] == 'R' and not is_on_leave[n1][d]]
+                for d1 in work_d:
+                    if improved or time.time() >= cleanup_deadline: break
+                    s1 = roster_final[n1][d1]
+                    for d2 in rest_d:
+                        if improved: break
+                        for n2 in range(N):
+                            s2 = roster_final[n2][d2]
+                            if s2 == 'R' or roster_final[n2][d1] != 'R' or is_on_leave[n2][d1]:
+                                continue
+                            if days[d1] == 'S' and s1 == 'B' and s2 != 'B' and b_counts_d[d1] < 2:
+                                continue
+                            if days[d2] == 'S' and s2 == 'B' and s1 != 'B' and b_counts_d[d2] < 2:
+                                continue
+                            dc1, nm1, na1, ne1 = delta_cost(n1, s1, s2)
+                            dc2, nm2, na2, ne2 = delta_cost(n2, s2, s1)
+                            if dc1 + dc2 < -0.001:
+                                if can_set_two_days(n1, d1, 'R', d2, s2, roster_final) and can_set_two_days(n2, d1, s1, d2, 'R', roster_final):
+                                    roster_final[n1][d1] = 'R'; roster_final[n1][d2] = s2
+                                    roster_final[n2][d1] = s1; roster_final[n2][d2] = 'R'
+                                    commit_move(dc1 + dc2, ((n1, nm1, na1, ne1), (n2, nm2, na2, ne2)), False)
                                     improved = True
                                     break
                 
-    solution = {f"N{i}_{j}": best_roster[i][j] for i in range(N) for j in range(D)}
+    solution = {f"N{i}_{j}": roster_final[i][j] for i in range(N) for j in range(D)}
     with open(output_file, 'w') as f:
         json.dump(solution, f, indent=4)
 

@@ -147,8 +147,11 @@ def main():
     with concurrent.futures.ProcessPoolExecutor(max_workers=args.jobs) as ex:
         for i, res in enumerate(ex.map(run_one, tasks), 1):
             results.append(res)
-            if i % 25 == 0:
-                print(f"  ...{i}/{len(tasks)}", flush=True)
+            obj_s = str(res["objective"]) if res["objective"] is not None else "-"
+            ref_s = str(res["reference"]) if res["reference"] is not None else "-"
+            print(f"[{i}/{len(tasks)}] {res['solver']} {res['suite']}/{res['case']:<12} "
+                  f"{res['verdict']:<13} obj={obj_s:<5} ref={ref_s:<5} ({res['seconds']:.2f}s)",
+                  flush=True)
 
     print()
     hdr = (f"{'solver':<32} {'suite':<11} {'BETTER':>7} {'MATCH':>6} {'WORSE':>6} "
@@ -176,6 +179,12 @@ def main():
     if args.out:
         args.out.write_text(json.dumps(results, indent=1))
         print(f"\nraw results -> {args.out}")
+    for label, v in (("better", "BETTER"), ("worse", "WORSE"), ("missed", "MISSED")):
+        hits = [r for r in results if r["verdict"] == v]
+        if hits:
+            print(f"\n{len(hits)} {label} case(s):")
+            for r in hits:
+                print(f"  {r['solver']} {r['suite']}/{r['case']} obj={r['objective']} ref={r['reference']} ({r['seconds']:.2f}s)")
     bad = [r for r in results if r["verdict"] in ("INVALID", "ERROR", "NO_OUTPUT")]
     if bad:
         print(f"\n{len(bad)} correctness failure(s); first few:")
