@@ -1,4 +1,4 @@
-"""Benchmark the optimisation solvers in optimising the cost/.
+"""Benchmark the optimisation (Part B) solvers: the final one and the failed attempts.
 
 Part B asks for the *best* roster, not merely a valid one, so a run is scored
 on the fairness objective
@@ -17,7 +17,7 @@ reference solution for the same instance:
 
 Usage:
     python benchmark_b.py --suite suite_003
-    python benchmark_b.py --solvers "optimising the cost/annealing_objective.py" --suite suite_002
+    python benchmark_b.py --solvers final/annealing_objective.py --suite suite_002
 """
 
 import argparse
@@ -35,6 +35,7 @@ CHECKER = ROOT / "tests" / "data"
 
 sys.path.insert(0, str(ROOT / "tests"))
 import verifier  # noqa: E402
+from solvers import OPTIMISATION_SOLVERS  # noqa: E402
 
 SUITES = ["suite_001", "suite_002", "suite_003", "suite_004"]
 
@@ -128,8 +129,7 @@ def main():
     args = ap.parse_args()
 
     solvers = ([Path(s) if Path(s).is_absolute() else ROOT / s for s in args.solvers]
-               or sorted(x for x in (ROOT / "optimising the cost").glob("*.py")
-                         if not x.name.startswith("_")))
+               or OPTIMISATION_SOLVERS)
     suites = args.suite or SUITES
     cases = []
     for suite in suites:

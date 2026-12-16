@@ -25,6 +25,7 @@ CHECKER = ROOT / "tests" / "data"
 
 sys.path.insert(0, str(ROOT / "tests"))
 import verifier  # noqa: E402
+from solvers import FEASIBILITY_SOLVERS  # noqa: E402
 
 
 def run(task):
@@ -56,8 +57,7 @@ def main():
     ap.add_argument("--timeout", type=float, default=35.0)
     args = ap.parse_args()
 
-    solvers = sorted(x for x in (ROOT / "finding_solutions").glob("*.py")
-                     if not x.name.startswith("_"))
+    solvers = FEASIBILITY_SOLVERS
     cases = sorted((CHECKER / "test-cases" / args.suite).glob("*.csv"))
     tasks = [(s, c, args.timeout) for s in solvers for c in cases]
 

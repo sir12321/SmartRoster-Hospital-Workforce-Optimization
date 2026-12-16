@@ -3,20 +3,25 @@
 _Manya Jain_
 
 [![Python](https://img.shields.io/badge/Python-3.10+-blue.svg?logo=python&logoColor=white)](https://www.python.org/)
-[![Algorithms](https://img.shields.io/badge/Algorithms-20%20Solvers-orange.svg)](#headline-results)
+[![Solvers](https://img.shields.io/badge/Solvers%20Tried-20-orange.svg)](#how-i-got-there)
 [![Benchmark](https://img.shields.io/badge/Benchmark-1%2C036%20Instances-brightgreen.svg)](#benchmarking)
 [![Problem](<https://img.shields.io/badge/Problem-Nurse%20Scheduling%20(NSP)-red.svg>)](https://en.wikipedia.org/wiki/Nurse_scheduling_problem)
 [![Field](https://img.shields.io/badge/Field-Operations%20Research-purple.svg)](https://en.wikipedia.org/wiki/Operations_research)
 [![Optimization](https://img.shields.io/badge/Optimization-CSP%20%26%20Metaheuristics-informational.svg)]()
 
-**20 algorithms for hospital shift rostering, benchmarked head-to-head on 1,036
-instances.** A constraint-satisfaction and combinatorial-optimisation study:
-which techniques actually earn their keep on a hard scheduling problem, and
-which impressive-sounding ones do not.
+**A trial-and-error study of hospital shift rostering: 20 solvers built and
+benchmarked head-to-head on 1,036 instances, and the two that earned a place
+in the final solution.** It looks at which techniques actually earn their keep
+on a hard scheduling problem, and which impressive-sounding ones do not.
 
-Five solvers reach **208/208** on the benchmark; the weakest reaches 150/208.
-None ever emits an invalid roster. The single biggest improvement in the
-project came not from a better search, but from correcting one unsound bound.
+- **[`final/`](final/)** holds the chosen solvers, one for feasibility and one
+  for optimisation.
+- **[`failed_attempts/`](failed_attempts/)** holds the 18 that didn't make the
+  cut. They are kept because each one taught something about the problem.
+
+None of the 20 ever emits an invalid roster. The single biggest improvement in
+the project came not from a better search, but from correcting one unsound
+bound.
 
 ---
 
@@ -34,10 +39,98 @@ shift on every surgical day. **Instances can be genuinely infeasible** (301 of
 
 Two variants:
 
-- **Feasibility** — find any valid roster, or prove none exists. _18 solvers._
-- **Optimisation** — among valid rosters, minimise
+- **Part A, feasibility.** Find any valid roster, or prove none exists.
+- **Part B, optimisation.** Among valid rosters, minimise
   `Σ 3(M² + A² + E²) − (M + A + E)²`, which rewards giving each nurse a
-  balanced _mix_ of shift types. _2 solvers._
+  balanced _mix_ of shift types.
+
+---
+
+## Final solution
+
+| Part             | Solver                                                                         | Result                                         | Mean time               |
+| ---------------- | ------------------------------------------------------------------------------ | ---------------------------------------------- | ----------------------- |
+| A — feasibility  | [`final/constraint_propagation_luby.py`](final/constraint_propagation_luby.py) | **208/208** solved                             | 0.05 s                  |
+| B — optimisation | [`final/annealing_objective.py`](final/annealing_objective.py)                 | matched the reference objective on **198/201** | 1.4–7.9 s, by suite     |
+
+```bash
+python final/constraint_propagation_luby.py instance.csv out.json   # Part A
+python final/annealing_objective.py         instance.csv out.json   # Part B
+```
+
+Both are standalone and stdlib-only. `final/_common.py` holds the shared
+parsing, constants and arithmetic infeasibility checks.
+
+### Part A — `constraint_propagation_luby`
+
+Constraint propagation with Luby restarts and nogood caching. Hall-style
+counting propagation prunes a day before branching. A nogood cache keyed on a
+symmetry-canonical state signature stops it re-refuting equivalent states.
+Luby-scheduled restarts reshuffle the nurse order. Small pools are enumerated
+exhaustively and large ones sampled, and it only caches a nogood when the
+subtree was genuinely exhaustive, since "no luck" is not "impossible".
+
+**Why this one.** Five solvers reach 208/208. This one is the fastest by more
+than 2× (0.05 s mean and 0.1 s worst case, against 0.12–0.13 s mean for the
+other four). It branches on _sets_ of nurses rather than individuals, which is
+the largest structural effect in the study ([finding 3](#six-findings)). It is
+also where the unsound capacity bound was found and fixed
+([finding 2](#six-findings)), which took it from 4/12 to 12/12 on the hard
+suites.
+
+### Part B — `annealing_objective`
+
+Annealing directly on the fairness objective, with several move classes
+(single retiming, pairwise swap, multi-day rewrite), geometric cooling and
+reheats. The objective decomposes per nurse, so evaluating a move is O(1),
+which is what makes the move count high enough to work.
+
+**Why this one.** It matches the reference objective on 198 of 201 feasible
+instances and misses on 3, by 0.1–0.3% of objective. Nothing in the project
+ever beats the reference, which suggests it is at or near optimal. The
+alternative, `iterated_local_search`, is slightly more accurate (1 miss in 202
+rather than 3 in 201) but runs **2–6× slower**, because it periodically tears
+out and rebuilds part of the roster. At gaps this small, the speed was the
+better trade.
+
+---
+
+## How I got there
+
+The attempts below are grouped by the idea each one tested, roughly from
+simplest to most structured. Scores are out of 208 runs.
+
+1. **Per-nurse backtracking (180–195).** Assign one nurse at a time and
+   backtrack on failure. Better value ordering helped (+15), but symmetry
+   breaking added nothing (+0). Interchangeable nurses still generated `k!`
+   equivalent branches.
+2. **MRV (179–182).** Pick the most constrained nurse next. It was the right
+   instinct at the wrong granularity, because it still branched on
+   individuals.
+3. **Set-wise branching (206–208).** Pick _which set_ of nurses fills a quota,
+   so orderings of interchangeable nurses are never generated. This is where
+   scores jumped, and where the final Part A solver came from.
+4. **Deciding days instead of searching them (208).** Each day becomes a
+   max-flow problem, so search only happens across days.
+5. **Local search (207–208).** Repair a complete roster instead of building
+   one.
+6. **General-purpose machinery (150–196).** Column generation, exact dynamic
+   programming and SMT/z3 are the most powerful in principle and were the
+   weakest here.
+7. **Portfolios (207–208).** Combine two solvers whose failure modes rarely
+   overlap.
+
+For Part B, two improvement strategies were tried on top of a feasible start:
+annealing on the objective (final) and iterated local search.
+
+The single largest gain came from none of these ideas. It came from fixing an
+unsound capacity bound inside what became the final solver
+([finding 2](#six-findings)).
+
+Every attempt is described in
+[Failed attempts, and what each one taught](#failed-attempts-and-what-each-one-taught).
+"Failed" means it didn't make the final cut. Four of the attempts also solve
+208/208, just more slowly.
 
 ---
 
@@ -45,7 +138,7 @@ Two variants:
 
 | Rank | Solver                          | Technique                           | Solved      | Mean time |
 | ---- | ------------------------------- | ----------------------------------- | ----------- | --------- |
-| 1    | `constraint_propagation_luby`   | CP + Luby restarts + nogood caching | **208/208** | 0.05 s    |
+| 1    | `constraint_propagation_luby` ★ | CP + Luby restarts + nogood caching | **208/208** | 0.05 s    |
 | 2    | `simulated_annealing`           | Annealing over row-feasible rosters | **208/208** | 0.12 s    |
 | 3    | `branch_and_bound_setwise`      | Set-wise branching + global bounds  | **208/208** | 0.12 s    |
 | 4    | `portfolio_randomised_restarts` | Two-phase portfolio + randomisation | **208/208** | 0.13 s    |
@@ -54,7 +147,8 @@ Two variants:
 | 17   | `smt_encoding_z3`               | Declarative SMT, solved by z3       | 172/208     | 2.78 s    |
 | 18   | `dynamic_programming_exact`     | Exact DP over aggregated states     | 150/208     | 2.45 s    |
 
-Full table, per-suite breakdowns and analysis: **[REPORT.md](REPORT.md)**.
+★ = in `final/`. Full table, per-suite breakdowns and analysis:
+**[REPORT.md](REPORT.md)**.
 
 ---
 
@@ -114,10 +208,13 @@ the runtime.
 
 ---
 
-## The 20 solvers, and what each one does
+## Failed attempts, and what each one taught
 
-Grouped by family. Score is out of 208 runs (all of `suite_002/003/004` plus a
-1-in-5 sample of `suite_001`).
+Everything here lives in
+[`failed_attempts/feasibility/`](failed_attempts/feasibility/), apart from
+`iterated_local_search` in
+[`failed_attempts/optimisation/`](failed_attempts/optimisation/). Score is out
+of 208 runs (all of `suite_002/003/004` plus a 1-in-5 sample of `suite_001`).
 
 ### Systematic backtracking — assign one nurse at a time
 
@@ -146,13 +243,13 @@ to assign next still explores orderings of nurses that are interchangeable.
 ### Set-wise branching — choose which _set_ fills a quota
 
 The structural fix. Order within a chosen set is never explored because it is
-never represented.
+never represented. The final Part A solver comes from this family.
 
-| Solver                        | Score   | What it does                                                                                                                                                                                                                                                                                                                                                                                                            |
-| ----------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `beam_search`                 | 206     | Fixes how many `B` shifts a day gets, then picks which set of nurses fills each quota, least-loaded first. The beam caps how many candidate sets are tried per quota.                                                                                                                                                                                                                                                   |
-| `branch_and_bound_setwise`    | **208** | Adds MRV over _quotas_ (fill whichever of B/M/A/E has least slack first) and global bounds over the whole remaining horizon, not just tomorrow.                                                                                                                                                                                                                                                                         |
-| `constraint_propagation_luby` | **208** | Fastest solver at 0.05 s. Hall-style counting propagation prunes a day before branching; a nogood cache keyed on a symmetry-canonical state signature stops re-refuting equivalent states; Luby-scheduled restarts reshuffle the nurse order. Small pools are enumerated exhaustively, large ones sampled — and it only caches a nogood when the subtree was genuinely exhaustive, since "no luck" is not "impossible". |
+| Solver                          | Score   | What it does                                                                                                                                                          |
+| ------------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `beam_search`                   | 206     | Fixes how many `B` shifts a day gets, then picks which set of nurses fills each quota, least-loaded first. The beam caps how many candidate sets are tried per quota. |
+| `branch_and_bound_setwise`      | **208** | Adds MRV over _quotas_ (fill whichever of B/M/A/E has least slack first) and global bounds over the whole remaining horizon, not just tomorrow.                       |
+| `constraint_propagation_luby` ★ | **208** | **The final solver**, described [above](#part-a--constraint_propagation_luby).                                                                                        |
 
 ### Polynomial subproblem — decide the day instead of searching it
 
@@ -191,10 +288,10 @@ Both construct a feasible roster first, then improve it under the remaining
 budget. Neither ever beat the reference objective, suggesting it is at or near
 optimal on these instances.
 
-| Solver                  | Result                 | What it does                                                                                                                                                                                                                                                                           |
-| ----------------------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `annealing_objective`   | matched ref on 198/201 | Annealing directly on the fairness objective, with several move classes (single retiming, pairwise swap, multi-day rewrite), geometric cooling and reheats. The objective decomposes per nurse, so evaluating a move is O(1) — which is what makes the move count high enough to work. |
-| `iterated_local_search` | matched ref on 201/202 | Alternates hill-climbing with _perturbation_: tear out part of the roster and rebuild it with an MRV fill, then climb again, keeping the incumbent best. Reconstruction escapes basins single-cell moves cannot — at 2–6× the runtime.                                                 |
+| Solver                  | Result                 | What it does                                                                                                                                                                                                                          |
+| ----------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `annealing_objective` ★ | matched ref on 198/201 | **The final solver**, described [above](#part-b--annealing_objective).                                                                                                                                                                |
+| `iterated_local_search` | matched ref on 201/202 | Alternates hill-climbing with _perturbation_: tear out part of the roster and rebuild it with an MRV fill, then climb again, keeping the incumbent best. Reconstruction escapes basins single-cell moves cannot — at 2–6× the runtime. |
 
 ---
 
@@ -227,20 +324,27 @@ them showed up in the score.
 ## Layout
 
 ```
-finding_solutions/     18 feasibility solvers + _common.py (shared parsing, bounds)
-optimising the cost/    2 optimisation solvers
-tests/                  pytest suites (vendored verifier + a sampled test corpus)
-benchmark.py            solve rate, timing, verdict classification
-benchmark_b.py          objective value vs. reference
-compare_quality.py      fairness objective of any solver's rosters
-REPORT.md               full write-up
+final/                              the chosen solvers
+  constraint_propagation_luby.py      Part A (feasibility)
+  annealing_objective.py              Part B (optimisation)
+  _common.py                          shared parsing, constants, infeasibility checks
+failed_attempts/
+  feasibility/                      the 17 other feasibility solvers
+  optimisation/                     iterated_local_search.py
+tests/                              pytest suites (vendored verifier + test corpus)
+solvers.py                          which solver lives where (read by tests + benchmarks)
+benchmark.py                        solve rate, timing, verdict classification
+benchmark_b.py                      objective value vs. reference
+compare_quality.py                  fairness objective of any solver's rosters
+REPORT.md                           full write-up
 ```
 
 Every solver is standalone and stdlib-only (`smt_encoding_z3.py` also wants a
-`z3` binary):
+`z3` binary). The attempts that reuse `_common.py` import it from `final/`.
 
 ```bash
-python finding_solutions/constraint_propagation_luby.py instance.csv out.json
+python final/constraint_propagation_luby.py instance.csv out.json
+python failed_attempts/feasibility/network_flow_matching.py instance.csv out.json
 ```
 
 ## Tests
@@ -249,11 +353,13 @@ python finding_solutions/constraint_propagation_luby.py instance.csv out.json
 1,036-instance corpus under `tests/data/` (suite_001 is sampled at test time,
 stride 25, to stay fast; suite_002/003/004 run in full). Each test runs one
 solver against one instance as a subprocess and checks the result against the
-bundled reference solution.
+bundled reference solution. It covers the final solvers and every failed
+attempt.
 
 ```bash
 python -m pytest tests/
-python -m pytest tests/test_suite_003.py -k constraint_propagation_luby
+python -m pytest tests/ -k "constraint_propagation_luby or annealing_objective"   # final solution only
+python -m pytest tests/test_suite_003.py -k network_flow_matching
 ```
 
 ## Benchmarking
@@ -263,11 +369,14 @@ The benchmark scripts use the same vendored verifier and corpus under
 
 ```bash
 python benchmark.py --all --suite suite_001 --stride 5 --jobs 15
+python benchmark.py --solvers final/constraint_propagation_luby.py --suite suite_003
 python benchmark_b.py --suite suite_002 --jobs 15
 python compare_quality.py --suite suite_003
 ```
 
-The solvers themselves are standalone and need none of this.
+`--all` and the defaults run the final solver alongside every failed attempt,
+so the comparison stays head-to-head. The solvers themselves are standalone and
+need none of this.
 
 The harness distinguishes outcomes a pass/fail runner conflates:
 

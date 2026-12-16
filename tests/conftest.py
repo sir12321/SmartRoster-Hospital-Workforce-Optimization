@@ -12,14 +12,9 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA = Path(__file__).resolve().parent / "data"
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(ROOT))
 import verifier  # noqa: E402
-
-FEASIBILITY_SOLVERS = sorted(
-    p for p in (ROOT / "finding_solutions").glob("*.py") if not p.name.startswith("_")
-)
-OPTIMISATION_SOLVERS = sorted(
-    p for p in (ROOT / "optimising the cost").glob("*.py") if not p.name.startswith("_")
-)
+from solvers import FEASIBILITY_SOLVERS, OPTIMISATION_SOLVERS  # noqa: E402,F401
 
 
 # suite_001 has 1000 cases; sampling keeps the suite fast while still

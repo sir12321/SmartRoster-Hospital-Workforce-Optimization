@@ -33,7 +33,9 @@ import random
 import sys
 import time
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# the shared parsing / bounds module lives with the final solution
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "..", "..", "final"))
 from _common import (COST, MAX_CONSECUTIVE, ALLOWED_AFTER, empty_output,
                      infeasible_reason, parse_input, write_roster)
 

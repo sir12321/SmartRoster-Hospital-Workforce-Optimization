@@ -1,7 +1,10 @@
-"""Benchmark any solver in finding_solutions/ against the bundled test suites.
+"""Benchmark the feasibility (Part A) solvers against the bundled test suites.
+
+--all runs the final solver plus every attempt in failed_attempts/feasibility/.
 
 Usage:
-    python benchmark.py --solvers finding_solutions/network_flow_matching.py --suite suite_003
+    python benchmark.py --solvers final/constraint_propagation_luby.py --suite suite_003
+    python benchmark.py --solvers failed_attempts/feasibility/network_flow_matching.py --suite suite_003
     python benchmark.py --all --suite suite_001 --sample 200 --jobs 16
 """
 import argparse
@@ -19,6 +22,7 @@ CHECKER = ROOT / "tests" / "data"
 
 sys.path.insert(0, str(ROOT / "tests"))
 import verifier  # noqa: E402
+from solvers import FEASIBILITY_SOLVERS  # noqa: E402
 
 SUITES = ["suite_001", "suite_002", "suite_003", "suite_004"]
 
@@ -107,9 +111,7 @@ def main():
     args = ap.parse_args()
 
     if args.all:
-        # skip the shared library and any private helpers
-        solvers = sorted(x for x in (ROOT / "finding_solutions").glob("*.py")
-                         if not x.name.startswith("_"))
+        solvers = FEASIBILITY_SOLVERS
     else:
         solvers = [Path(s) if Path(s).is_absolute() else ROOT / s for s in args.solvers]
     if not solvers:

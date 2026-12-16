@@ -6,6 +6,10 @@ A comparative study of eighteen feasibility algorithms and two optimisation
 algorithms on the same hospital shift-rostering problem, measured on 1,036
 instances against an independent verifier.
 
+The two solvers chosen as the final solution live in `final/`:
+`constraint_propagation_luby.py` (Part A) and `annealing_objective.py`
+(Part B). The other eighteen are in `failed_attempts/`.
+
 ---
 
 ## 1. Problem
@@ -377,11 +381,11 @@ python benchmark_b.py --suite suite_002 --jobs 15                  # optimisatio
 python compare_quality.py --suite suite_003                        # roster quality
 ```
 
-The solvers in `finding_solutions/` and `optimising the cost/` are standalone
-and stdlib-only. Each takes an instance CSV and an output path:
+The solvers in `final/` and `failed_attempts/` are standalone and
+stdlib-only. Each takes an instance CSV and an output path:
 
 ```bash
-python finding_solutions/constraint_propagation_luby.py instance.csv out.json
+python final/constraint_propagation_luby.py instance.csv out.json
 ```
 
 Reported numbers use every case of `suite_002`, `suite_003` and `suite_004`,
