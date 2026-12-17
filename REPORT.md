@@ -3,8 +3,10 @@
 *Manya Jain*
 
 A comparative study of eighteen feasibility algorithms and two optimisation
-algorithms on the same hospital shift-rostering problem, measured on 1,036
-instances against an independent verifier.
+algorithms on the same hospital shift-rostering problem, benchmarked on 1,036
+base instances (`suite_001`–`suite_004`) and then hardened across 39 adversarial
+and edge-case instances (`suite_005`–`suite_006`, **1,075 total**) against an
+independent verifier.
 
 The two solvers chosen as the final solution live in `final/`:
 `constraint_propagation_luby.py` (Part A) and `annealing_objective.py`
@@ -71,13 +73,18 @@ see §5.2.
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `suite_001` | 1000 | 700 | 300 | 3–50 | 1–30 | 0–31 | 0–16 | 3–10 s |
 | `suite_002` | 24 | 24 | 0 | 40–50 | 30 | 4–21 | 3–9 | 20 s |
-| `suite_003` | 9 | 8 | 1 | 9–50 | 6–30 | 2–22 | 3–30 | 30 s |
-| `suite_004` | 3 | 3 | 0 | 14–50 | 13–30 | 11–16 | 11–19 | 30–60 s |
+| `suite_003` | 9 | 8 | 1 | 9–50 | 6–30 | 2–22 | 3–30 | 30–600 s |
+| `suite_004` | 3 | 3 | 0 | 14–50 | 13–30 | 11–16 | 11–19 | 30–1200 s |
+| `suite_005` | 10 | 10 | 0 | 1–144 | 1–144 | 2–120 | 1–108 | 2–5 s |
+| `suite_006` | 29 | 21 | 8 | 2–200 | 1–365 | 0–260 | 0–120 | 0.05–15 s |
 
 `suite_001` is broad and mostly easy but is 30% infeasible, so it tests
 *deciding* as much as solving. `suite_002` and `suite_004` are the dense
 large instances. `suite_003` mixes a few genuinely tight instances with easy
-ones.
+ones. `suite_005` stresses scale (`N, D <= 144`), high surgical density, and
+alternating leaves; `suite_006` isolates tight-deadline (`T` down to `0.05 s`),
+6-day `H5` window, non-adjacent `'S'` independent-set `'B'`, `2m + e <= N`
+parity, `A`-stealing-`M`, and search-proved UNSAT edge cases.
 
 ## 3. Method
 
@@ -146,8 +153,12 @@ conditions: demand exceeding headcount, a surgical day with no available
 surgical nurse, total capacity below total demand (with H5's rest ceiling
 folded in), and B-supply below the number of surgical days.
 
-> These checks decide **301 of 301** infeasible instances in the corpus, with
-> **zero** false claims on the 735 feasible ones.
+> These checks decide **301 of 301** infeasible instances in the base
+> `suite_001`–`suite_004` corpus (with **zero** false claims on the 735 feasible
+> ones). After adding `2m + e <= N`, independent-set `'B'` horizon bounds
+> (`b_indep_from`), and 6-day windowed `H5` checks, pre-checks settle **307 of
+> 309** infeasible cases across all six suites (`test1` and `test17` in
+> `suite_006` require depth-0 exhaustive search to prove UNSAT).
 
 This reframes the problem. 30% of `suite_001` looks like it demands a solver
 capable of *proving* impossibility; in practice arithmetic settles all of it
@@ -351,13 +362,53 @@ cooling schedule and single-cell moves, while iterated local search
 periodically *tears out and rebuilds* part of the roster. Reconstruction
 escapes basins that single-cell moves cannot reach — at proportionate cost.
 
+### 6.1 Final Hardening & Full 1,075-Instance Verification (`suite_001`–`suite_006`)
+
+Subsequent hardening closed the initial `annealing_objective.py` gaps (and
+resolved the adversarial edge cases introduced in `suite_005` and `suite_006`)
+without requiring reconstruction restarts:
+
+- **Part A (`constraint_propagation_luby.py`):** added `2m + e <= N` parity,
+  non-adjacent surgical `'B'` independent-set bounds (`b_indep_from`), 6-day
+  windowed `H5` capacity checks, `H5`-aware `B`-count ordering, `M`-pool and
+  next-day-`S` tie-breaking, early exit on exhaustive UNSAT (`proved_infeasible`),
+  and sub-`0.5 s` deadline clamping.
+- **Part B (`annealing_objective.py`):** tightened `target_lb` with an exact
+  analytical `M/A/E` lower bound (`mae_lb`), switched to cached exact integer
+  per-nurse costs (`n_cost`), anchored epoch lengths deterministically to `T`,
+  doubled `cross_day_bridge` weight when `Ns < N`, deferred `feas_r` and `w1`
+  scans, replaced blind `(d1, d2)` day guesses in `run_zero_walk` with a
+  randomized scan for valid `(work, R)` / `(R, work)` pairs (`p = 0.46`), and
+  added a 1-hop zero-then-improving `swap2` pass in cleanup.
+
+Full-corpus results (`--jobs 8`, `tests/verifier.py`):
+
+| Solver | Suite | Cases | Feasible Match / OK | Infeasible OK | Worse / Miss / Inval | Mean s |
+| --- | --- | --- | --- | --- | --- | --- |
+| `constraint_propagation_luby.py` | `suite_001` | 1000 | 1000 `OK` | (300 incl.) | 0 | 0.042 (max 0.36) |
+| `constraint_propagation_luby.py` | `suite_002` | 24 | 24 `OK` | — | 0 | 0.048 (max 0.06) |
+| `constraint_propagation_luby.py` | `suite_003` | 9 | 9 `OK` | (1 incl.) | 0 | 0.040 (max 0.06) |
+| `constraint_propagation_luby.py` | `suite_004` | 3 | 3 `OK` | — | 0 | 0.057 (max 0.07) |
+| `constraint_propagation_luby.py` | `suite_005` | 10 | 10 `OK` | — | 0 | 0.058 (max 0.21) |
+| `constraint_propagation_luby.py` | `suite_006` | 29 | 29 `OK` | (8 incl.) | 0 | 0.102 (max 1.84) |
+| `annealing_objective.py` | `suite_001` | 1000 | 700/700 | 300/300 | 0 (0.0% gap) | 1.37 |
+| `annealing_objective.py` | `suite_002` | 24 | 24/24 | — | 0 (0.0% gap) | 3.62 |
+| `annealing_objective.py` | `suite_003` | 9 | 8/8 | 1/1 | 0 (0.0% gap) | 2.26 |
+| `annealing_objective.py` | `suite_004` | 3 | 3/3 | — | 0 (0.0% gap) | 4.31 |
+| `annealing_objective.py` | `suite_005` | 10 | 10/10 | — | 0 (0.0% gap) | 1.54 |
+| `annealing_objective.py` | `suite_006` | 29 | 21/21 | 8/8 | 0 (0.0% gap) | 1.14 |
+
+Tight-deadline wall-clock checks on `suite_006` also remain well inside budget
+(`test15` `T=0.2 s`: `0.032 s` / `0.038 s`; `test20` `T=0.1 s`: `0.027 s` /
+`0.035 s`; `test28` `T=0.05 s`: `0.029 s` / `0.037 s`).
+
 ---
 
 ## 7. Conclusions
 
-1. **Check the cheap arithmetic first.** Necessary conditions settled every
-   infeasible instance in the corpus. No search was ever required to prove
-   impossibility.
+1. **Check the cheap arithmetic first.** Necessary conditions settled 301/301
+   infeasible instances in the base corpus and 307/309 across all six suites
+   (only `suite_006/test1` and `suite_006/test17` needed depth-0 exhaustive search).
 2. **Get bounds right before making them tight.** One unsound capacity bound
    cost more solve rate than every heuristic in the project gained, and it
    failed silently — as a wrong answer, not a slow one.
@@ -372,13 +423,15 @@ escapes basins that single-cell moves cannot reach — at proportionate cost.
 
 ## 8. Reproducing
 
-The verifier and the full 1,036-instance corpus are vendored under
-`tests/data/`, so reproducing these numbers needs no external setup:
+The verifier and the full 1,075-instance corpus (`suite_001`–`suite_006`) are
+vendored under `tests/data/`, so reproducing these numbers needs no external setup:
 
 ```bash
-python benchmark.py --all --suite suite_001 --stride 5 --jobs 15   # feasibility
-python benchmark_b.py --suite suite_002 --jobs 15                  # optimisation
-python compare_quality.py --suite suite_003                        # roster quality
+python benchmark.py --solvers final/constraint_propagation_luby.py --jobs 8  # Part A (all 1,075)
+python benchmark_b.py --solvers final/annealing_objective.py --jobs 8      # Part B (all 1,075)
+python benchmark.py --all --suite suite_001 --stride 5 --jobs 15           # base comparative study
+python benchmark_b.py --suite suite_002 --jobs 15                          # Part B suite comparison
+python compare_quality.py --suite suite_003                                # roster quality
 ```
 
 The solvers in `final/` and `failed_attempts/` are standalone and
@@ -394,7 +447,7 @@ plus a deterministic 1-in-5 sample of `suite_001`, on 16 cores under Python
 
 For a quick pytest-based check instead, see `tests/`
 (`python -m pytest tests/`) — it samples `suite_001` at stride 25 to stay
-fast, running the other suites in full.
+fast, running `suite_002`–`suite_006` in full.
 
 Most stochastic solvers fix an explicit seed; `portfolio_randomised_restarts`
 and `iterated_local_search` do not, so their individual runs vary slightly.

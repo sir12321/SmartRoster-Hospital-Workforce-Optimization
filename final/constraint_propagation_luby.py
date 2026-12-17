@@ -49,7 +49,7 @@ class Instance:
     """A parsed problem instance plus precomputed leave and horizon tables."""
 
     __slots__ = ("N", "D", "Ns", "Ng", "m", "a", "e", "T", "days", "K", "leaves",
-                 "on_leave", "is_surg_day", "surg_from", "workable_from")
+                 "on_leave", "is_surg_day", "surg_from", "workable_from", "b_indep_from")
 
     def __init__(self, N, D, Ns, Ng, m, a, e, T, days, K, leaves):
         self.N, self.D, self.Ns, self.Ng = N, D, Ns, Ng
@@ -68,6 +68,15 @@ class Instance:
             wf, ol = self.workable_from[i], self.on_leave[i]
             for d in range(D - 1, -1, -1):
                 wf[d] = wf[d + 1] + (0 if ol[d] else 1)
+
+        self.b_indep_from = [[0] * (D + 2) for _ in range(N)]
+        for i in range(Ns):
+            bi, ol = self.b_indep_from[i], self.on_leave[i]
+            for d in range(D - 1, -1, -1):
+                if self.is_surg_day[d] and not ol[d]:
+                    bi[d] = max(bi[d + 1], 1 + bi[d + 2])
+                else:
+                    bi[d] = bi[d + 1]
 
     @property
     def daily_demand(self):
@@ -93,6 +102,8 @@ def infeasible_reason(inst):
         return None
     if m + a + e > 0 and N == 0:
         return "no nurses available at all"
+    if D >= 2 and 2 * m + e > N:
+        return "morning/evening transition capacity exceeded"
 
     for d in range(D):
         if inst.is_surg_day[d]:
@@ -120,7 +131,7 @@ def infeasible_reason(inst):
         c_i = min(K, day_i)
         base_cap += c_i
         if n_surg and i < Ns:
-            b_i = min(K // 2, day_i, (D + 1) // 2)
+            b_i = min(K // 2, day_i, inst.b_indep_from[i][0])
             extra_b += max(0, min(K, day_i + b_i) - c_i)
     cap = base_cap + (min(extra_b, n_surg * min(m, a)) if n_surg else 0)
     if cap < need:
@@ -128,12 +139,33 @@ def infeasible_reason(inst):
 
     n_surg = inst.surg_from[0]
     if n_surg:
-        b_cap = 0
-        for i in range(Ns):
-            workable = inst.workable_from[i][0]
-            b_cap += min(K // 2, workable, (D + 1) // 2)
+        b_cap = sum(min(K // 2, inst.b_indep_from[i][0]) for i in range(Ns))
         if b_cap < n_surg:
             return "not enough surgical B capacity for all surgical days"
+
+    if D >= 6:
+        win_need = 6 * demand
+        for w in range(D - 5):
+            s_w = inst.surg_from[w] - inst.surg_from[w + 6]
+            if s_w == 0 and 5 * N < win_need:
+                return f"window {w}..{w + 5} exceeds 5-of-6 rule without surgical days"
+            base_w = extra_w = 0
+            for i in range(N):
+                ol = inst.on_leave[i]
+                wk_i = inst.workable_from[i][w] - inst.workable_from[i][w + 6]
+                u_i = min(5, wk_i)
+                c_i = min(K, u_i)
+                base_w += c_i
+                if s_w and i < Ns:
+                    indep_w, last_b = 0, w - 2
+                    for dd in range(w, w + 6):
+                        if inst.is_surg_day[dd] and not ol[dd] and dd - last_b >= 2:
+                            indep_w += 1
+                            last_b = dd
+                    b_w = min(K // 2, indep_w, u_i)
+                    extra_w += max(0, min(K, u_i + b_w) - c_i)
+            if base_w + (min(extra_w, s_w * min(m, a)) if s_w else 0) < win_need:
+                return f"window {w}..{w + 5} capacity below 6-day demand"
     return None
 
 
@@ -189,6 +221,7 @@ class Solver:
         self.nogood = set()
         # True while the current subtree has enumerated rather than sampled
         self.exhaustive = True
+        self.proved_infeasible = False
 
     # ---- domain construction -------------------------------------------------
     def base_mask(self, n, d):
@@ -256,7 +289,7 @@ class Solver:
             base_i = min(spare, day_i)
             cap += base_i
             if n_surg_days and i < inst.Ns:
-                b_i = min(spare // 2, day_i, (rem_days + 1) // 2)
+                b_i = min(spare // 2, day_i, inst.b_indep_from[i][nxt])
                 extra += max(0, min(spare, day_i + b_i) - base_i)
         if n_surg_days:
             cap += min(extra, n_surg_days * min(inst.m, inst.a))
@@ -264,10 +297,8 @@ class Solver:
             return False
 
         if n_surg_days:
-            bcap = 0
-            for i in range(inst.Ns):
-                bcap += min((inst.K - self.worked[i]) // 2, inst.workable_from[i][nxt],
-                            (rem_days + 1) // 2)
+            bcap = sum(min((inst.K - self.worked[i]) // 2, inst.b_indep_from[i][nxt])
+                       for i in range(inst.Ns))
             if bcap < n_surg_days:
                 return False
         return True
@@ -321,7 +352,9 @@ class Solver:
 
         nbs = list(range(lo, hi + 1))
         if inst.is_surg_day[d] and inst.daily_demand * 6 > inst.N * 5:
-            nbs.reverse()
+            min_h5 = max(lo, inst.daily_demand - (inst.N * 5) // 6)
+            target_nb = min(hi, max(min_h5, (min_h5 + hi + 1) // 2))
+            nbs.sort(key=lambda b: (0 if b >= min_h5 else 1, abs(b - target_nb), -b))
 
         saved_exhaustive = self.exhaustive
         self.exhaustive = True
@@ -360,14 +393,17 @@ class Solver:
         # pick the quota with the least slack (fail-first / MRV over groups)
         target = None
         best_slack = None
+        m_pool_len = 0
         for code, need, bit in quotas:
             if need <= 0:
-                continue
-            if code == "E" and (rem_b > 0 or rem_m > 0 or rem_a > 0):
                 continue
             pool = [n for n in order
                     if masks[n] & bit and self.grid[n][d] == "R"
                     and self.worked[n] + COST[code] <= inst.K]
+            if code == "M":
+                m_pool_len = len(pool)
+            if code == "E" and (rem_b > 0 or rem_m > 0 or rem_a > 0):
+                continue
             if len(pool) < need:
                 return False
             slack = len(pool) - need
@@ -392,8 +428,17 @@ class Solver:
 
         code, need, pool = target
         cost = COST[code]
-        # least loaded first; jitter breaks ties differently on each restart
-        pool.sort(key=lambda n: (self.worked[n], self.streak[n], self.jitter[n]))
+        next_is_s = d + 1 < inst.D and inst.is_surg_day[d + 1]
+        save_m = (code == "A" and rem_m > 0 and m_pool_len - need < rem_m + self.alt_width)
+        pool.sort(key=lambda n: (
+            1 if (save_m and (masks[n] & BIT_M)) else 0,
+            1 if (next_is_s and n < inst.Ns and not inst.on_leave[n][d + 1]
+                  and self.worked[n] + cost + 2 <= inst.K
+                  and (code != "A" or self.streak[n] >= 4)) else 0,
+            self.worked[n],
+            self.streak[n],
+            self.jitter[n],
+        ))
 
         # Candidate sets: the greedy (least loaded) set first, then randomised
         # draws from a widened prefix of the pool.  Sampling rather than
@@ -454,9 +499,12 @@ class Solver:
         # enumerate subsets outright while that is cheap
         self.exhaustive_cap = 120
         self.exhaustive = True
+        self.proved_infeasible = False
         try:
             if self.solve_day(0, order):
                 return self.grid
+            if self.exhaustive:
+                self.proved_infeasible = True
         except RestartSignal:
             return None
         return None
@@ -473,7 +521,7 @@ def main():
     inp, outp = sys.argv[1], sys.argv[2]
     inst = parse_input(inp)
     start = time.time()
-    deadline = start + max(0.5, inst.T - min(0.5, 0.1 * inst.T))
+    deadline = start + max(0.01, inst.T - min(0.5, max(0.05, 0.1 * inst.T)))
 
     reason = infeasible_reason(inst)
     if reason is not None:
@@ -489,6 +537,8 @@ def main():
             if grid is not None:
                 write_roster(grid, outp)
                 return 0
+            if solver.proved_infeasible:
+                break
             i += 1
     except TimeoutError:
         pass

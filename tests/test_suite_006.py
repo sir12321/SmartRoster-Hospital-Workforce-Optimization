@@ -1,4 +1,4 @@
-"""Feasibility and optimisation solvers against suite_006 (21 uncovered edge cases)."""
+"""Feasibility and optimisation solvers against suite_006 (29 uncovered edge cases)."""
 import pytest
 
 from _suite_helpers import (

@@ -4,15 +4,16 @@ _Manya Jain_
 
 [![Python](https://img.shields.io/badge/Python-3.10+-blue.svg?logo=python&logoColor=white)](https://www.python.org/)
 [![Solvers](https://img.shields.io/badge/Solvers%20Tried-20-orange.svg)](#how-i-got-there)
-[![Benchmark](https://img.shields.io/badge/Benchmark-1%2C036%20Instances-brightgreen.svg)](#benchmarking)
+[![Benchmark](https://img.shields.io/badge/Benchmark-1%2C075%20Instances-brightgreen.svg)](#benchmarking)
 [![Problem](<https://img.shields.io/badge/Problem-Nurse%20Scheduling%20(NSP)-red.svg>)](https://en.wikipedia.org/wiki/Nurse_scheduling_problem)
 [![Field](https://img.shields.io/badge/Field-Operations%20Research-purple.svg)](https://en.wikipedia.org/wiki/Operations_research)
 [![Optimization](https://img.shields.io/badge/Optimization-CSP%20%26%20Metaheuristics-informational.svg)]()
 
 **A trial-and-error study of hospital shift rostering: 20 solvers built and
-benchmarked head-to-head on 1,036 instances, and the two that earned a place
-in the final solution.** It looks at which techniques actually earn their keep
-on a hard scheduling problem, and which impressive-sounding ones do not.
+benchmarked head-to-head on 1,036 base instances, then hardened against 39
+adversarial edge cases (1,075 total), and the two that earned a place in the
+final solution.** It looks at which techniques actually earn their keep on a
+hard scheduling problem, and which impressive-sounding ones do not.
 
 - **[`final/`](final/)** holds the chosen solvers, one for feasibility and one
   for optimisation.
@@ -34,8 +35,8 @@ Assign each of `N` nurses one code per day across `D` days:
 Eight hard rules must hold simultaneously — exact daily coverage (`#M+#B = m`,
 `#A+#B = a`, `#E = e`), forbidden shift transitions, at most 5 consecutive
 working days, per-nurse workload caps, leave days, and at least one double
-shift on every surgical day. **Instances can be genuinely infeasible** (301 of
-1,036 are), so correctly answering "impossible" is part of the problem.
+shift on every surgical day. **Instances can be genuinely infeasible** (309 of
+1,075 are), so correctly answering "impossible" is part of the problem.
 
 Two variants:
 
@@ -48,10 +49,10 @@ Two variants:
 
 ## Final solution
 
-| Part             | Solver                                                                         | Result                                         | Mean time               |
-| ---------------- | ------------------------------------------------------------------------------ | ---------------------------------------------- | ----------------------- |
-| A — feasibility  | [`final/constraint_propagation_luby.py`](final/constraint_propagation_luby.py) | **208/208** solved                             | 0.05 s                  |
-| B — optimisation | [`final/annealing_objective.py`](final/annealing_objective.py)                 | matched the reference objective on **198/201** | 1.4–7.9 s, by suite     |
+| Part             | Solver                                                                         | Result (all 1,075 instances)                 | Mean time             |
+| ---------------- | ------------------------------------------------------------------------------ | -------------------------------------------- | --------------------- |
+| A — feasibility  | [`final/constraint_propagation_luby.py`](final/constraint_propagation_luby.py) | **1,075/1,075** (`OK`, 0 missed / 0 invalid) | 0.04–0.10 s, by suite |
+| B — optimisation | [`final/annealing_objective.py`](final/annealing_objective.py)                 | **766/766** feasible matched (+309 UNSAT)    | 1.14–4.31 s, by suite |
 
 ```bash
 python final/constraint_propagation_luby.py instance.csv out.json   # Part A
@@ -69,28 +70,33 @@ Luby-scheduled restarts reshuffle the nurse order. Small pools are enumerated
 exhaustively and large ones sampled, and it only caches a nogood when the
 subtree was genuinely exhaustive, since "no luck" is not "impossible".
 
-**Why this one.** Five solvers reach 208/208. This one is the fastest by more
-than 2× (0.05 s mean and 0.1 s worst case, against 0.12–0.13 s mean for the
-other four). It branches on _sets_ of nurses rather than individuals, which is
-the largest structural effect in the study ([finding 3](#six-findings)). It is
-also where the unsound capacity bound was found and fixed
-([finding 2](#six-findings)), which took it from 4/12 to 12/12 on the hard
-suites.
+**Why this one.** Five solvers reached 208/208 on the base study sample, with
+`constraint_propagation_luby` fastest by more than 2× (0.05 s mean vs.
+0.12–0.13 s). It branches on _sets_ of nurses rather than individuals, which is
+the largest structural effect in the study ([finding 3](#six-findings)). Subsequent
+hardening added tighter pre-checks (`2m + e <= N`, non-adjacent surgical `B`
+independent sets `b_indep_from`, 6-day windowed `H5` capacity checks),
+`H5`-aware `B`-count ordering, `M`-pool and next-day-`S` value ordering, early
+exit on exhaustive UNSAT proofs, and sub-`0.5 s` deadline clamping — clearing
+all **1,075/1,075** instances across `suite_001`–`suite_006`.
 
 ### Part B — `annealing_objective`
 
 Annealing directly on the fairness objective, with several move classes
-(single retiming, pairwise swap, multi-day rewrite), geometric cooling and
-reheats. The objective decomposes per nurse, so evaluating a move is O(1),
-which is what makes the move count high enough to work.
+(single retiming, pairwise swap, multi-day rewrite, surgical `merge_split`,
+`cross_day_bridge`, `cycle3`), geometric cooling, reheats, and a plateau
+zero-walk + greedy cleanup phase. The objective decomposes per nurse, so
+evaluating a move is O(1) via cached integer per-nurse variances.
 
-**Why this one.** It matches the reference objective on 198 of 201 feasible
-instances and misses on 3, by 0.1–0.3% of objective. Nothing in the project
-ever beats the reference, which suggests it is at or near optimal. The
-alternative, `iterated_local_search`, is slightly more accurate (1 miss in 202
-rather than 3 in 201) but runs **2–6× slower**, because it periodically tears
-out and rebuilds part of the roster. At gaps this small, the speed was the
-better trade.
+**Why this one.** In the initial base-corpus comparison (`1,036` instances),
+`annealing_objective` matched the reference on 198 of 201 feasible instances and
+missed on 3 by 0.1–0.3% while `iterated_local_search` hit 201/202 at **2–6×
+slower** runtimes. Hardening the annealer with an exact analytical `M/A/E` lower
+bound (`mae_lb`), integer cost accounting, deterministic epoch lengths, lazy
+candidate evaluation, indexed cross-day scans in `run_zero_walk`, and 1-hop
+cleanup closed the remaining gap: it now matches all **766/766** feasible
+references across `suite_001`–`suite_006` (`0` worse, `0.0%` mean gap) and
+identifies all **309/309** infeasible cases.
 
 ---
 
@@ -153,11 +159,13 @@ Every attempt is described in
 
 ## Six findings
 
-**1. Feasibility never needed search.** A handful of arithmetic necessary
-conditions — capacity vs. demand, double-shift supply vs. surgical days, rest
-ceilings — decide **all 301** infeasible instances, with **zero** false claims
-on the 735 feasible ones. The 30% of the corpus that looks like it demands an
-impossibility proof is settled before any search begins.
+**1. Feasibility rarely needed search.** A handful of arithmetic necessary
+conditions — capacity vs. demand, `2m + e <= N`, surgical independent-set
+`B` supply, rest ceilings, and 6-day `H5` windows — decide **all 301**
+infeasible instances in the `suite_001`–`suite_004` base corpus (and **307 of
+309** across the full 1,075-instance corpus, with zero false claims on all 766
+feasible ones). Only two adversarial `suite_006` cases (`test1` and `test17`)
+escape arithmetic pre-checks and are settled early by exhaustive depth-0 search.
 
 **2. An unsound bound is worse than a missing one.** A natural-looking capacity
 check ignored that a double shift covers _two_ demand units while occupying
@@ -195,15 +203,13 @@ A solver tuned to find _any_ answer fast reliably finds a lopsided one.
 
 ### On the optimisation variant
 
-Both solvers match the reference objective on almost every feasible instance —
-201/202 and 198/201 — and **neither ever beats it**, suggesting the reference is
-at or near optimal and that both are saturating the objective.
-
-They differ in the time/quality trade: iterated local search misses on 1 case
-but runs **2–6× slower**, because it periodically tears out and rebuilds part
-of the roster — escaping basins that the annealer's single-cell moves cannot
-reach. The annealer misses on 3, by 0.1–0.3% of objective, for a fraction of
-the runtime.
+In the initial comparative benchmark, both optimisation solvers matched the
+reference objective on almost every feasible instance — 201/202 and 198/201 —
+and **neither ever beat it**, suggesting the reference is at or near optimal on
+those instances. With the final improvements to `annealing_objective` (analytical
+`mae_lb`, integer variance caching, deterministic epoch curves, and indexed
+`run_zero_walk` cross-day scanning), it matches all **766/766** feasible
+references across `suite_001`–`suite_006`.
 
 ---
 
@@ -349,11 +355,11 @@ python failed_attempts/feasibility/network_flow_matching.py instance.csv out.jso
 ## Tests
 
 `tests/` is a self-contained pytest suite: it vendors the verifier and the full
-1,036-instance corpus under `tests/data/` (suite_001 is sampled at test time,
-stride 25, to stay fast; suite_002/003/004 run in full). Each test runs one
-solver against one instance as a subprocess and checks the result against the
-bundled reference solution. It covers the final solvers and every failed
-attempt.
+1,075-instance corpus across `suite_001`–`suite_006` (`suite_001` is sampled at
+test time, stride 25, to stay fast; `suite_002`–`suite_006` run in full). Each
+test runs one solver against one instance as a subprocess and checks the result
+against the bundled reference solution. It covers the final solvers and every
+failed attempt.
 
 ```bash
 python -m pytest tests/
